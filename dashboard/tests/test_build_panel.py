@@ -2142,6 +2142,20 @@ class AutoPickup(Fixture):
         self.assertEqual((status, body["paused"], len(self.kicks)), (200, {}, kicks + 1), body)
         self.assertIsNone(builds.panel(self.connection, now=clock())["pickup"]["stop"])
 
+    def test_a_stop_posts_whether_what_runs_ends(self):
+        """sd:16550: `now` upgrades the stop and names the press; it is a boolean, for the stop of every build alone."""
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": None, "repo": "*"})
+        self.assertEqual((status, "now" in body["paused"]["*"]), (200, False), body)
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": None, "repo": "*", "now": True})
+        self.assertEqual((status, body["paused"]["*"]["now"]), (200, "dashboard"), body)
+        for wrong, code in (({"on": False, "repo": "*", "now": "yes"}, 400), ({"on": False, "repo": "*", "now": None}, 400),
+                            ({"on": False, "now": True}, 400), ({"on": True, "repo": "*", "now": True}, 409),
+                            ({"on": False, "repo": REPO, "now": True}, 409)):
+            with self.subTest(wrong=wrong):
+                held = build.paused_repos(self.connection)
+                self.assertEqual(self.post("/api/queue/builds/pickup", {"value": held["value"], **wrong})[0], code)
+                self.assertEqual(build.paused_repos(self.connection), held)
+
     def test_a_repo_pause_and_resume_write_the_paused_setting_against_the_value_read(self):
         """sd:11820: with `repo`, Off pauses that repository and On resumes it, bound to `paused_value`;
         auto-pickup's own state is left, and an unknown repository is a 409 that writes nothing."""

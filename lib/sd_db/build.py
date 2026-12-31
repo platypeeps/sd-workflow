@@ -79,6 +79,7 @@ from .build_base import PARKED as PARKED
 from .build_base import PAUSED as PAUSED
 from .build_base import PICKUP as PICKUP
 from .build_base import PICKUP_GUARD as PICKUP_GUARD
+from .build_base import QUEUED_AGAIN as QUEUED_AGAIN
 from .build_base import RATE_LIMITED as RATE_LIMITED
 from .build_base import REAP_READS as REAP_READS
 from .build_base import REBUILD as REBUILD
@@ -92,6 +93,8 @@ from .build_base import SCOPE as SCOPE
 from .build_base import SKIPPED_ALONE as SKIPPED_ALONE
 from .build_base import SPLIT as SPLIT
 from .build_base import STALE_SECONDS as STALE_SECONDS
+from .build_base import STOPPABLE as STOPPABLE
+from .build_base import STOPPED as STOPPED
 from .build_base import STUCK_TICKS as STUCK_TICKS
 from .build_base import UNREAD as UNREAD
 from .build_base import WAS as WAS
@@ -240,12 +243,14 @@ from .build_lane import queue_again as queue_again
 from .build_lane import ready_slices as ready_slices
 from .build_lane import reattach as reattach
 from .build_lane import take_over as take_over
+from .build_paused import STOP_MARK as STOP_MARK
 from .build_paused import hold_unstarted as hold_unstarted
 from .build_paused import is_paused as is_paused
 from .build_paused import lifted_pauses as lifted_pauses
 from .build_paused import paused_repos as paused_repos
 from .build_paused import set_paused as set_paused
 from .build_paused import still_running as still_running
+from .build_paused import stop_marked as stop_marked
 from .build_paused import stop_of as stop_of
 from .build_paused import stop_said as stop_said
 from .build_queue import _blocking_run as _blocking_run

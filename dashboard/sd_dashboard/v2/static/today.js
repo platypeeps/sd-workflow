@@ -1032,12 +1032,13 @@ window.TODAY_PINNED = [];
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:16451: the stop, every repository's pause ("*"), drawn on an unread state too: the server takes it whatever
-    // this read saw. Its line says who, when and why, and lists what still runs, which finishes.
-    const stop = pk && pk.stop, stopBtn = pk ? html`<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. What runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
+    // this read saw. Its line says who, when and why, and lists what still runs, which finishes, or ends where the stop
+    // ends it too (sd:16550). While what runs finishes, the second choice stays on offer.
+    const stop = pk && pk.stop, stopBtn = pk ? html`${stop && !stop.now ? html`<button class="btn quiet sm" type="button" data-pause="now" data-repo-path="*" title="End each build, draft and lane check that still runs."${QV.busy ? html` disabled` : ''}>Stop everything now</button>` : ''}<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. You choose if what runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
     const held = $('queue-stop'), left = (stop && stop.running) || [], waits = left.filter(r => !r.started).length, run = left.length - waits;
     held.hidden = !stop;
-    put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${!stop.running ? `What still runs was not read: ${stop.unread}.`
-      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : ''}</li>`)}</ul>`
+    put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${stop.now ? `${stop.now} ended what ran too; Resume starts it again. ` : ''}${!stop.running ? `What still runs was not read: ${stop.unread}.`
+      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started || r.ending ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.ending ? ' It stops at its next check, within minutes.' : r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : r.first ? ` End it: ${r.first}.` : ''}</li>`)}</ul>`
         : 'Nothing still runs.'}` : html``);
     // sd:15969 (operator 2026-12-26), sd:16123: Show opens with Parked, then Suggested; then the list that is no step of
     // the work. sd:13784: External last. Auto-pickup and the stop close the row, at its right end (shell.css). The view menu is row 1's.
@@ -1109,13 +1110,22 @@ window.TODAY_PINNED = [];
     shell.view.count('queue', active);
   }
   // sd:11820: Pause or Resume one repo's builds, or every one's ("*", sd:16451), bound to the paused setting the read saw.
+  // Stop all builds asks what happens to what runs (sd:16550): finish first, or end it now.
   async function pauseAct(b) {
     if (!QV.built || !QV.built.pickup) return;
     const on = b.dataset.pause === 'resume', all = b.dataset.repoPath === '*';
+    let now = b.dataset.pause === 'now';
+    if (all && !on) {
+      const ends = 'Stop everything now ends each running build, draft and lane check. Commits and worktrees stay, and Resume starts them again. A merge that began finishes; a live session or a teammate builder is listed, not ended.';
+      const { yes, values } = await shell.ask({ title: now ? 'Stop everything now?' : 'Stop all builds?', body: now ? ends : `Nothing new starts on any machine until Resume. ${ends}`,
+        ok: 'Stop', keep: 'Cancel', danger: true, fields: now ? [] : [{ name: 'running', label: 'What runs', options: [{ value: 'finish', label: 'Finish ongoing work' }, { value: 'now', label: 'Stop everything now' }] }] });
+      if (!yes) return;
+      now = now || values.running === 'now';
+    }
     QV.busy = true; queueView();
     try {
-      await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath });
-      qSaid = { ok: true, text: on ? 'Builds resumed.' : all ? 'Every build stopped.' : 'Builds paused: queued builds wait for Resume.' };
+      await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath, ...(now ? { now } : {}) });
+      qSaid = { ok: true, text: on ? 'Builds resumed.' : now ? 'Every build stopped; what runs ends now.' : all ? 'Every build stopped. What runs finishes.' : 'Builds paused: queued builds wait for Resume.' };
     } catch (err) {
       qSaid = { ok: false, text: `Builds not ${on ? 'resumed' : all ? 'stopped' : 'paused'}: ${err.message}` };
     }

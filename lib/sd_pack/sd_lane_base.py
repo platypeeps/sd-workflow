@@ -15,14 +15,17 @@ import os
 import pathlib
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
+import threading
 import time
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, TypeVar
 
 import sd_lib
 import sd_ship_workflow
 
+T = TypeVar("T")
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 ROOT_VARIABLE = "SD_LANE_ROOT"
 #: Each also covers its gate's slot wait, which has its own bound (sd:2611).
@@ -329,11 +332,95 @@ def freeze_of(queue: Queue) -> dict[str, Any] | None:
     return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
 
 
-def stop_of(queue: Queue) -> str | None:
-    """What says that every build is stopped (sd:16451), or None."""
+def stop_of(queue: Queue, *, now: bool = False) -> str | None:
+    """What says that every build is stopped (sd:16451), or None; with `now`, only if what runs ends too (sd:16550)."""
     require_sd_db()
     from sd_db.build import stop_said  # noqa: PLC0415
-    return on_hub(queue, stop_said, write=False)
+    return on_hub(queue, lambda connection: stop_said(connection, now=now), write=False)
+
+
+#: How often a running child's runner asks whether the hub still takes this build (sd:12064), and whether the
+#: operator stopped everything now (sd:16550).
+HUB_PROBE_SECONDS = 60.0
+#: The blocker code of an entry that stop ended before its merge: it goes back to its place, with no retry spent.
+BUILDS_STOPPED = "builds_stopped"
+
+
+def stopped_now() -> str | None:
+    """What says that the operator stopped every build and what runs (sd:16550), or None; an unread stop is None,
+    as only one that reads may end a check."""
+    if sd_lib.import_sd_db().module is None:
+        return None
+    from sd_db.build import stop_said  # noqa: PLC0415
+    from sd_db.database import connect, default_path  # noqa: PLC0415
+    try:
+        with contextlib.closing(connect(default_path(), write=False)) as connection:
+            return stop_said(connection, now=True)
+    except Exception:  # noqa: BLE001 -- the next probe asks again
+        return None
+
+
+@contextlib.contextmanager
+def probing(probe: Callable[[], object]) -> Iterator[None]:
+    """`probe` every `HUB_PROBE_SECONDS` on a thread beside the block, until it answers true or the block ends."""
+    ended = threading.Event()
+
+    def probe_until_ended() -> None:
+        while not ended.wait(HUB_PROBE_SECONDS):
+            if probe():
+                return
+    threading.Thread(target=probe_until_ended, name="sd-lane-hub-probe", daemon=True).start()
+    try:
+        yield
+    finally:
+        ended.set()  # not joined: a probe may wait on a silent hub for minutes, and its answer no longer counts
+
+
+@contextlib.contextmanager
+def probed_group(ask: Callable[[], T | None]) -> Iterator[tuple[Callable[[int | None], None], list[T]]]:
+    """SIGTERM the group the block runs once `ask` answers: `run_group`'s `started`, and the list that answer joins.
+
+    A child that already ended keeps its own answer, and one that starts later is ended at the next probe."""
+    guard, group, said = threading.Lock(), list[int](), list[T]()
+
+    def group_heard(pid: int | None) -> None:
+        with guard:
+            group[:] = [pid] if pid else []
+
+    def end_if_answered() -> bool:
+        answer = ask()
+        if answer is None:
+            return False
+        with guard:
+            if group:
+                said.append(answer)
+                sd_lib.signal_group(group[0], signal.SIGTERM)
+            return bool(group)
+    with probing(end_if_answered):
+        yield group_heard, said
+
+
+def gate_red(result: dict[str, Any]) -> bool:
+    """Whether a gate's failure is the tree's own: `sd-check` ran, and what failed exited by itself.
+
+    `check_reading` calls every non-pass `failure`: a timeout (a failed
+    check with no exit code), a slot wait that ran out, a configuration
+    fault (exit 2), a check a signal ended, a report that did not parse.
+    None of those says the tree is red, so none blames a member or starts
+    a bisection (review of sd:13236). A precheck that ran and failed is
+    the tree's: `sd-check` then fails every planned check unrun, so the
+    precheck's own exit decides and those rows are not read (round 4).
+    """
+    report = result.get("report")
+    if not isinstance(report, dict) or result.get("status") != "failure" or result.get("exit_code") != 1 \
+            or sd_lib.slot_ran_out(result):
+        return False
+    checks, precheck = report.get("checks"), report.get("precheck")
+    failed = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"] \
+        if isinstance(checks, list) else []
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        failed = [precheck]
+    return bool(failed) and all(type(row.get("exit_code")) is int and row["exit_code"] > 0 for row in failed)
 
 
 def lands_alone(queue: Queue) -> bool:

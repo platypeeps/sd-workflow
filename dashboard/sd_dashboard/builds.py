@@ -526,15 +526,18 @@ def pickup(payload: dict):
 
     With `repo` (sd:11820), off pauses that repository's builds and on resumes them; `value` is then the
     paused-repositories setting the panel read (`paused_value`), and auto-pickup's own state is left. `repo` as "*" is
-    every repository: the stop, which no moved value refuses, and its Resume (sd:16451)."""
-    if (set(payload) - {"repo", "reason"} != {"on", "value"} or type(payload["on"]) is not bool
+    every repository: the stop, which no moved value refuses, and its Resume (sd:16451). `now` true, on that stop
+    alone, also ends what runs (sd:16550)."""
+    if (set(payload) - {"repo", "reason", "now"} != {"on", "value"} or type(payload["on"]) is not bool
+            or type(payload.get("now", False)) is not bool or "now" in payload and payload.get("repo") is None
             or not (payload["value"] is None or isinstance(payload["value"], str))
             or not (payload.get("repo") is None or (isinstance(payload["repo"], str) and payload["repo"]))
             or not (payload.get("reason") is None or isinstance(payload["reason"], str))):
         raise ValueError("Auto-pickup takes on (true or false), the value the panel read and, to pause one, a repo.")
     # The row names the panel and why (sd:12628); a press with no reason of its own says which button it was.
     reason = " ".join((payload.get("reason") or "").split()) or (
-        f"{'Resume' if payload['on'] else 'Stop' if payload['repo'] == build.EVERY else 'Pause'} on the Queue panel"
+        f"{'Resume' if payload['on'] else 'Stop' if payload['repo'] == build.EVERY else 'Pause'}"
+        f"{' everything now' if payload.get('now') else ''} on the Queue panel"
         if payload.get("repo") is not None
         else f"Turn {'on' if payload['on'] else 'off'} on the Queue panel")
 
@@ -542,7 +545,7 @@ def pickup(payload: dict):
         try:
             if payload.get("repo") is not None:
                 held = build.set_paused(connection, payload["repo"], not payload["on"], by="dashboard", reason=reason,
-                                        before=payload["value"])
+                                        before=payload["value"], now=payload.get("now", False))
                 return {"paused": held["paused"], "paused_value": held["value"],
                         "kickstart": kickstart() if payload["on"] else None}
             build.set_pickup(connection, payload["on"], who="dashboard", reason=reason, before=payload["value"])

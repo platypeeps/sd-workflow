@@ -306,12 +306,14 @@ from sd_lane_base import BLOCKED as BLOCKED
 from sd_lane_base import BRANCH_BUSY as BRANCH_BUSY
 from sd_lane_base import BRANCH_DIVERGED as BRANCH_DIVERGED
 from sd_lane_base import BREAKER_ROUND as BREAKER_ROUND
+from sd_lane_base import BUILDS_STOPPED as BUILDS_STOPPED
 from sd_lane_base import CANCEL_SECONDS as CANCEL_SECONDS
 from sd_lane_base import CATCH_UPS as CATCH_UPS
 from sd_lane_base import CLAIM_LOST as CLAIM_LOST
 from sd_lane_base import DEFAULT_BRANCH as DEFAULT_BRANCH
 from sd_lane_base import DEPTH as DEPTH
 from sd_lane_base import HEAD_GONE as HEAD_GONE
+from sd_lane_base import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_base import HUB_RETRIES as HUB_RETRIES
 from sd_lane_base import HUB_UNAVAILABLE as HUB_UNAVAILABLE
 from sd_lane_base import KEY_PREFIX as KEY_PREFIX
@@ -344,6 +346,7 @@ from sd_lane_base import add_entry as add_entry
 from sd_lane_base import breaker_holds as breaker_holds
 from sd_lane_base import entry_id as entry_id
 from sd_lane_base import entry_seconds as entry_seconds
+from sd_lane_base import gate_red as gate_red
 from sd_lane_base import hub_database as hub_database
 from sd_lane_base import lane_dir as lane_dir
 from sd_lane_base import lane_git as lane_git
@@ -358,6 +361,7 @@ from sd_lane_base import runnable as runnable
 from sd_lane_base import runner_lock as runner_lock
 from sd_lane_base import runner_write as runner_write
 from sd_lane_base import stamp_now as stamp_now
+from sd_lane_base import stopped_now as stopped_now
 from sd_lane_base import store as store
 from sd_lane_base import this_host as this_host
 from sd_lane_base import trip_breaker as trip_breaker
@@ -414,7 +418,6 @@ from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
 from sd_lane_owners import default_ownership as default_ownership
 from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
-from sd_lane_process import HUB_PROBE_SECONDS as HUB_PROBE_SECONDS
 from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
 from sd_lane_process import merge_step as merge_step
@@ -489,7 +492,6 @@ from sd_lane_train import default_runner_merge as default_runner_merge
 from sd_lane_train import end_group as end_group
 from sd_lane_train import follow_prepare as follow_prepare
 from sd_lane_train import freeze_stop as freeze_stop
-from sd_lane_train import gate_red as gate_red
 from sd_lane_train import gate_run as gate_run
 from sd_lane_train import held as held
 from sd_lane_train import land_joined as land_joined

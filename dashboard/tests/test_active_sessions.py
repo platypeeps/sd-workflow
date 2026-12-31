@@ -626,15 +626,18 @@ class TodayDraws(ScreenCase):
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
                          [("/api/queue/builds/pickup", {"on": True, "value": value, "repo": "/repos/alpha"})])
 
-    def stopped(self, pickup, press=""):
-        """The Queue drawn with `pickup`, then `press` on the stop button; what the bar and the stop's line hold."""
+    def stopped(self, pickup, press="", answer="{ yes: true, values: { running: a.fields.length ? a.fields[0].options[0].value : '' } }"):
+        """The Queue drawn with `pickup`, then `press` on the stop button, its dialog answered with `answer`, by default
+        as it opens; what the bar, the dialog and the stop's line hold."""
+        reply = answer
         self.grouped()
         builds = {"runs": [], "error": "", "read": NOW, "pickup": {"on": True, "value": "on", "paused": {}, "error": "",
                                                                   "paused_value": "held", "stop": None, **pickup}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds/pickup')"
                   f" ? [200, {{ paused: {{}}, paused_value: null }}] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        click = (" ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-pause]'"
+        click = (f" window.shell.ask = a => {{ R.ask = a; return Promise.resolve({reply}); }};"
+                 " ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-pause]'"
                  f" ? {{ dataset: {{ pause: '{press}', repoPath: '*' }}, disabled: false }} : null }} }});"
                  " await flush(); await flush();") if press else ""
         return self.run_page(answer + self.SHOW + "R.bar = ELS['queue-filters'].html; R.stop = ELS['queue-stop'].html;"
@@ -650,8 +653,46 @@ class TodayDraws(ScreenCase):
         self.assertTrue(out["R"]["hidden"])
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
                          [("/api/queue/builds/pickup", {"on": False, "value": "held", "repo": "*"})])
-        self.assertEqual(out["R"]["said"], "Every build stopped.")
+        self.assertEqual(out["R"]["said"], "Every build stopped. What runs finishes.")
         self.assertIn(">Stop all builds</button>", self.stopped({"error": "database is locked"})["R"]["bar"])
+
+    def test_the_stop_asks_what_happens_to_what_runs_and_posts_each_choice(self):
+        """sd:16550: the dialog offers both choices, Finish ongoing work first; each posts its own value, Cancel none."""
+        for running, body, said in (
+                ("finish", {}, "Every build stopped. What runs finishes."),
+                ("now", {"now": True}, "Every build stopped; what runs ends now.")):
+            with self.subTest(running=running):
+                out = self.stopped({}, press="pause", answer=f"{{ yes: true, values: {{ running: '{running}' }} }}")
+                [field] = out["R"]["ask"]["fields"]
+                self.assertEqual([(o["value"], o["label"]) for o in field["options"]],
+                                 [("finish", "Finish ongoing work"), ("now", "Stop everything now")])
+                self.assertEqual([sent for path, sent, _ in out["posts"] if "pickup" in path],
+                                 [{"on": False, "value": "held", "repo": "*", **body}])
+                self.assertEqual(out["R"]["said"], said)
+        out = self.stopped({}, press="pause", answer="{ yes: false, values: {} }")
+        self.assertEqual([path for path, *_ in out["posts"] if "pickup" in path], [])
+
+    def test_a_stop_that_lets_runs_finish_offers_to_end_them(self):
+        """sd:16550: Stop everything now stays beside Resume until it is pressed; the list then says what ends, and
+        where to stop what it cannot end."""
+        running = [{"what": "build 12", "item": 5, "repo": "/repos/alpha", "host": "work", "step": "building",
+                    "started": True, "ending": True, "first": "", "end": "sd builds cancel 12"},
+                   {"what": "session 0f0f0f0f", "item": None, "repo": "/repos/<b>", "host": "work", "step": "live",
+                    "started": True, "ending": False, "first": "stop it in its own window on work", "end": ""}]
+        stop = {"since": NOW, "by": "operator", "reason": "fixture", "running": [], "unread": ""}
+        out = self.stopped({"stop": stop}, press="now")
+        self.assertRegex(out["R"]["bar"], r'data-pause="now" data-repo-path="\*"[^>]*>Stop everything now</button>'
+                                          r'<button [^>]*>Resume all builds</button>$')
+        self.assertEqual(out["R"]["ask"]["fields"], [])
+        self.assertEqual([body for path, body, _ in out["posts"] if "pickup" in path],
+                         [{"on": False, "value": "held", "repo": "*", "now": True}])
+        out = self.stopped({"stop": {**stop, "now": "<operator>", "running": running}})
+        self.assertNotIn("Stop everything now", out["R"]["bar"])
+        self.assertIn("&lt;operator&gt; ended what ran too; Resume starts it again. 2 still run.", out["R"]["stop"])
+        self.assertIn("<li>build 12: sd:5 in alpha, building on work. It stops at its next check, within minutes.</li>",
+                      out["R"]["stop"])
+        self.assertIn("<li>session 0f0f0f0f: &lt;b&gt;, live on work. End it: stop it in its own window on work.</li>",
+                      out["R"]["stop"])
 
     def test_the_stop_names_who_and_why_and_lists_what_still_runs(self):
         """sd:16451, ruling #164835: the page lists each run that finishes, with the way to end it."""
