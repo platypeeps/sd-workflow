@@ -239,6 +239,8 @@ def read_request(values: dict):
 
 def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics) -> dict:
     """The Briefs page's document: the database's brief rows, the topics, and what is not read."""
+    from .v2 import part
+
     found_topics = topics(connection, topic_reader)
     try:
         got = reader(connection)
@@ -255,7 +257,8 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
     held = {raw.get("id"): raw.get("repo") for raw in got if isinstance(raw, dict)}
     for brief in briefs:
         brief["repo"] = held.get(brief["item"])
-    _publishing(connection, briefs, held)
+    if part("Publishing"):
+        _publishing(connection, briefs, held)
     capped = len(got) > ROWS
     first = str(datetime.date.fromisoformat(now[:10]) - datetime.timedelta(days=RANGE_DAYS - 1))
     fresh = sum(brief["new"] and first <= brief["day"] <= now[:10] for brief in briefs)

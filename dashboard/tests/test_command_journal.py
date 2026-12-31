@@ -62,6 +62,7 @@ class ThePost(BrowserSession):
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(base)}))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         super().setUp()
+        with_built_ins(self)  # Publish now is the Publishing plugin's (sd:16364), Fix the Sessions plugin's (sd:16358)
 
     def publish(self, state, log):
         """Publish now, answered by a drain whose run file already says how it ended."""
@@ -70,7 +71,7 @@ class ThePost(BrowserSession):
             return 202, {"id": RUN}
 
         with mock.patch("sd_dashboard.publish_drain.request", return_value=start):
-            return self.post("/api/documents/publish-now", DOCUMENT)
+            return self.post("/api/publish/documents/publish-now", DOCUMENT)
 
     def test_run_now_writes_one_record_ended_with_its_answer(self):
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
@@ -86,26 +87,34 @@ class ThePost(BrowserSession):
         self.assertRegex(output["output"], r"^Run now · failed-fixture\nPOST /api/jobs/failed-fixture/retry by local at "
                                            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\nanswered 200: ")
 
+    def test_end_session_is_journaled_from_the_machines_page_s_own_commands(self):
+        """The core's list named it until sd:16361; the built-in plugin declares it now."""
+        with_built_ins(self)
+        with mock.patch("sd_dashboard.claude_sessions.end", return_value=lambda connection: {"ended": "asked"}):
+            self.assertEqual(self.post("/api/machines/sessions/end", {"id": "s-1", "pid": 100})[0], 200)
+        self.assertEqual([record["command"] for record in records(self.connection)], ["End session · s-1"])
+
     def test_a_refused_command_ran_nothing_and_writes_nothing(self):
         """A 4xx wrote nothing (the pages' contract): a stale revision raised, and a busy drain answered 409."""
         before = self.snapshot()
         self.assertEqual(self.post("/api/jobs/failed-fixture/retry", {"revision": "0" * 64})[0], 409)
         with mock.patch("sd_dashboard.publish_drain.request", return_value=lambda connection: (409, {"error": "A drain is running"})):
-            self.assertEqual(self.post("/api/documents/publish-now", DOCUMENT)[0], 409)
+            self.assertEqual(self.post("/api/publish/documents/publish-now", DOCUMENT)[0], 409)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.backend.calls, [])
 
     def test_a_command_that_failed_ends_failed_and_its_record_is_no_operator_action(self):
+        with_built_ins(self)  # Regenerate is the Machines plugin's (sd:16361)
         def actions():
             return self.connection.execute("SELECT count(*) FROM state WHERE key='operator-action'").fetchone()[0]
 
         with mock.patch("sd_dashboard.upload_link.regenerate", side_effect=OSError("the signer did not answer")):
-            self.assertEqual(self.post("/api/shared-upload/regenerate", {})[0], 503)
+            self.assertEqual(self.post("/api/machines/upload/regenerate", {})[0], 503)
         [failed] = records(self.connection)
         self.assertEqual((failed["command"], failed["exit_code"]), ("Regenerate upload link", 1))
         self.assertIn("raised OSError: the signer did not answer", runner_exec.read_execution(self.connection, failed["id"])["output"])
         with mock.patch("sd_dashboard.upload_link.regenerate", return_value={"url": "https://example.test/upload"}):
-            self.assertEqual(self.post("/api/shared-upload/regenerate", {})[0], 200)
+            self.assertEqual(self.post("/api/machines/upload/regenerate", {})[0], 200)
         self.assertEqual([r["exit_code"] for r in records(self.connection)], [0, 1])
         self.assertEqual(actions(), 0, "an action that wrote nothing is no operator action; the journal's writes are not its")
 
@@ -137,7 +146,6 @@ class ThePost(BrowserSession):
         from sd_db import workflow
 
         item = self.item("Fix me")
-        with_built_ins(self)  # Fix is the Sessions plugin's (sd:16358)
         revision = workflow.item_state(self.connection, item)["revision"]
         with mock.patch("sd_dashboard.fix_session.start", return_value={"started": True}) as start:
             self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", {"revision": revision})[0], 200)
@@ -160,6 +168,7 @@ class ThePost(BrowserSession):
         self.assertIn("command journal: /api/jobs/failed-fixture/retry ran unrecorded", said.getvalue())
 
     def test_activity_shows_the_record_with_its_label_and_source(self):
+        with_built_ins(self)
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
         self.post("/api/jobs/failed-fixture/retry", {"revision": state["revision"]})
         [record] = records(self.connection)
@@ -167,7 +176,7 @@ class ThePost(BrowserSession):
         [event] = [e for e in doc["events"] if e["k"] == "command"]
         self.assertEqual((event["what"], event["source"], event["scope"], event["note"], event["s"]),
                          ("Run now · failed-fixture · exit 0", "dashboard", "dashboard", record["id"], "ok"))
-        status, _, body = self.request(f"/api/executions/{record['id']}", headers={"Cookie": self.cookie})
+        status, _, body = self.request(f"/api/activity/executions/{record['id']}", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200, body)
         self.assertIn("answered 200", json.loads(body)["output"])
 
@@ -177,6 +186,7 @@ class TheSteps(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # Publish now is the Publishing plugin's (sd:16364), Fix the Sessions plugin's (sd:16358)
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(self.tmp.name) / "state")}))
         self.state = publish_drain.state_dir() / "runs"
         self.state.mkdir(parents=True)
@@ -184,7 +194,7 @@ class TheSteps(ScreenCase):
         self.watch = self.watching.start()
         self.addCleanup(self.watching.stop)
 
-    def opened(self, path="/api/documents/publish-now", payload=None, answer=(202, {"id": RUN})):
+    def opened(self, path="/api/publish/documents/publish-now", payload=None, answer=(202, {"id": RUN})):
         note = command_journal.record(self.path, self.connection, path, payload or DOCUMENT, "local",
                                       writes.now(), answer)
         self.assertIsNotNone(note)
@@ -256,7 +266,8 @@ class TheSteps(ScreenCase):
                          command_journal.UNKNOWN)
 
     def test_the_holder_item_is_made_once(self):
-        first, second = self.opened(), self.opened("/api/shared-upload/regenerate", {}, {"url": "https://example.test"})
+        with_built_ins(self)  # Regenerate is the Machines plugin's (sd:16361)
+        first, second = self.opened(), self.opened("/api/machines/upload/regenerate", {}, {"url": "https://example.test"})
         items = {row[0] for row in self.connection.execute("SELECT item FROM note WHERE id IN (?, ?)", (first, second))}
         self.assertEqual(len(items), 1)
         [holder] = items
@@ -328,11 +339,12 @@ class TheSteps(ScreenCase):
     def test_activity_shows_how_a_pages_command_ended_not_the_holders_title(self):
         """sd:7274: a failed run's detail is its reason, a failed answer's its error; a success at once has none, and a
         log that does not read says so."""
+        with_built_ins(self)  # Regenerate is the Machines plugin's (sd:16361)
         reason = "claude exited 1: lab.plan.notion.json: left: two pages carry this title"
         failed = self.opened()
         drain_run(RUN, "failed", reason=reason)
         self.assertTrue(command_journal.settle(self.connection, failed))
-        regenerate = "/api/shared-upload/regenerate"
+        regenerate = "/api/machines/upload/regenerate"
         raised = command_journal.record(self.path, self.connection, regenerate, {}, "local", writes.now(),
                                         failure=OSError("the signer did not answer"))
         fine = command_journal.record(self.path, self.connection, regenerate, {}, "local", writes.now(),

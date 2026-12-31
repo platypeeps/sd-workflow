@@ -306,6 +306,8 @@ def _root_request(payload: dict, *, config_path: Path | None, repo_root: Path | 
 
 def document(connection=None, *, now: str, config_path: Path | None = None, repo_root: Path | None = None) -> dict:
     """The Documents page's document: every root, every file the server serves, and what was not read."""
+    from .v2 import part
+
     kept, unread = views(connection)
     file_labels = documents.file_labels(config_path)
     rows: list[dict] = []
@@ -326,7 +328,7 @@ def document(connection=None, *, now: str, config_path: Path | None = None, repo
         if own.get("hidden"):
             continue
         sources = _sources(checkout, config, [entry["name"] for entry in found]) if research else {}
-        publish = _publishing(connection, checkout, config, manifest) if research else None
+        publish = _publishing(connection, checkout, config, manifest) if research and part("Publishing") else None
         for entry in found:
             source = sources.get(entry["name"])
             try:

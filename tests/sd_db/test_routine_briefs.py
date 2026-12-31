@@ -573,9 +573,8 @@ class TheVerbs(Briefs):
         self.assertEqual((taken.returncode, taken.stdout), (0, "0 filed, 0 unchanged, 1 replaced\nverified 1\n"),
                          taken.stderr)
 
-    def test_an_import_that_replaces_a_published_brief_queues_its_copy(self):
-        """Lead review of sd:11235: with `brief render` gone, an import is the one hub write of a replaced brief, so
-        it queues the designated copies as an add does, or a Notion copy stays stale."""
+    def replaced(self, *off):
+        """The import that replaces a designated brief, with the built-ins `off` turned off."""
         self.note()
         self.assertEqual(self.sd("import", str(self.folder), "--belongs-to", str(self.checkout)).returncode, 0)
         # A named space, so no machine's Notion folder setting is needed.
@@ -584,10 +583,21 @@ class TheVerbs(Briefs):
                         (publish,))
         self.db.commit()
         self.note(TEXT + FINDINGS)
-        self.research_plugin()
-        taken = self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
+        self.research_plugin(*off)
+        return self.sd("import", str(self.folder), "--belongs-to", str(self.checkout), "--replace", DAILY)
+
+    def test_an_import_that_replaces_a_published_brief_queues_its_copy(self):
+        """Lead review of sd:11235: with `brief render` gone, an import is the one hub write of a replaced brief, so
+        it queues the designated copies as an add does, or a Notion copy stays stale."""
+        taken = self.replaced()
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertIn(f"mirror: queued {DAILY}", taken.stderr)
+
+    def test_off_publishing_the_import_replaces_the_brief_and_queues_no_copy(self):
+        """sd:16364: the queue is Publishing's, the brief is not."""
+        taken = self.replaced("publish")
+        self.assertEqual((taken.returncode, taken.stdout, taken.stderr),
+                         (0, "0 filed, 0 unchanged, 1 replaced\nverified 1\n", ""))
 
     def test_the_research_plugin_fixture_leaves_the_shared_config_as_it_was(self):
         """sd:15369: it registered a folder this test deletes in the config every later test of the process reads."""
@@ -596,7 +606,7 @@ class TheVerbs(Briefs):
         self.research_plugin()
         self.assertEqual(shared.read_text(encoding="utf-8") if shared.exists() else None, before)
 
-    def research_plugin(self):
+    def research_plugin(self, *off):
         """A registered plugin that holds the mirror engine (sd:13594); its answer names each designated brief."""
         root = self.root / "research"
         (root / "lib").mkdir(parents=True)
@@ -609,7 +619,7 @@ class TheVerbs(Briefs):
         self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config")}))
         config = self.home / ".config/sd-ai-command-pack"
         config.mkdir(parents=True)
-        (config / "config.json").write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
+        (config / "config.json").write_text(json.dumps({"plugins": [str(root)], "plugins_off": off}), encoding="utf-8")
 
     def test_an_add_without_the_research_plugin_files_the_brief_and_names_the_plugin(self):
         filed = self.sd("add", str(self.note()), "--belongs-to", str(self.checkout))

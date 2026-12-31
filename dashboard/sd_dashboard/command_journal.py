@@ -6,7 +6,7 @@ out (Run now, Publish now, Build deck, Import to Slides, Run sweep, ...) go thro
 `COMMANDS` names the core's and each page its own (`Page.commands`, sd:13737). A route that only writes the database (hide, acknowledge, a note, a setting) is no command; nor
 is a chat question, which runs nothing, or a plugin page's route that journals itself, such as a Home Assistant call.
 
-The record is the palette's shape, so Activity and `/api/executions/<note>` read it with no second reader: `version` 1,
+The record is the palette's shape, so Activity and `/api/activity/executions/<note>` read it with no second reader: `version` 1,
 `note` its own id, `command` the button's label and target, `scope` `dashboard`, and `output_path` a
 `<database folder>/executions/<hex>.log` that `runner_exec.open_output` creates. In order:
 
@@ -100,7 +100,6 @@ COMMANDS = (
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/start", "Start service", _group),
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/stop", "Stop service", _group),
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/restart", "Restart service", _group),
-    Command(r"/api/documents/publish-now", "Publish now", key("root", "file"), run="drain"),
     Command(r"/api/research/intake", "Add sources", key("target")),
     Command(r"/api/adversarial", "Adversarial review", key("kind", "target", "item"), run="review"),
     Command(r"/api/tasks/sweep", "Run sweep", key("realm"), run="sweep"),
@@ -111,8 +110,6 @@ COMMANDS = (
     Command(r"/api/today/github/merge", "Merge", key("repo", "number")),
     Command(r"/api/today/github/close", "Close original", key("repo", "number")),
     Command(r"/api/repos/standard", "Apply standard", key("path")),
-    Command(r"/api/claude-sessions/end", "End session", key("id")),
-    Command(r"/api/shared-upload/regenerate", "Regenerate upload link"),
     Command(r"/api/actions/run", "Run", key("action", "job", "path", "port", "row", "entity_id")),
     Command(r"/api/items/([1-9][0-9]*)/draft-email", "Draft email", _item),
     Command(r"/api/items/([1-9][0-9]*)/file-issue", "Draft issue", _item, run="issue"),

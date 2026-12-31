@@ -158,24 +158,6 @@ def _post_repos_refresh(post, match, values):
     return lambda connection: {"refreshed": True}
 
 
-def _post_satellites_refresh(post, match, values):
-    from .management_screen import refresh_satellites
-
-    # sd:5108: one request row every satellite answers on its next follow run; the post carries nothing.
-    if values:
-        raise ValueError("Refresh satellites takes no values.")
-    return lambda connection: refresh_satellites(connection)
-
-
-def _post_upload_regenerate(post, match, values):
-    from . import upload_link
-
-    # sd:5405: sign a new upload link with local-shared-upload's signer and keep it as one setting row.
-    if values:
-        raise ValueError("Regenerate takes no values.")
-    return lambda connection: upload_link.regenerate(connection)
-
-
 def _post_repo_setting(post, match, values):
     from .management_screen import set_repo
 
@@ -396,17 +378,6 @@ def _post_item(post, match, values):
 
         # File issue (sd:5103): a tool-less claude drafts a sanitized issue in the background; nothing files until Confirm.
         return issue_filing.request(number, values, revision)
-    if entity == "items" and suffix == "/experiment":
-        # sd:4639: the values `sd task edit <n> --experiment` takes, to the same `projection.designate` (pack sd:3982).
-        specs = values.get("experiment")
-        if set(values) != {"experiment"} or not isinstance(specs, list) or not 1 <= len(specs) <= 2 \
-                or not all(isinstance(spec, str) for spec in specs):
-            raise ValueError("Provide the experiment values: yes, of:M or off, and row:ID or new.")
-        try:
-            import sd_db.projection as projection
-        except ImportError:
-            raise ValueError("This sd_db has no projection; update the command pack.") from None
-        return lambda connection: projection.designate(connection, number, specs, **options)
     if entity == "items" and suffix == "/cancel-task":
         from sd_db import progress
 
@@ -461,22 +432,6 @@ def _get_palette(handler, context, match, split, parameters, connection):
         if item is not None and (not re.fullmatch(r"[1-9][0-9]{0,18}", item) or int(item) > 9223372036854775807):
             raise ValueError("Invalid item.")
         return handler._json(200, runner_exec.inventory(connection, screen=parameters.get("screen", ["item"])[0], item=int(item) if item else None))
-    except (ValueError, SdDbError) as error:
-        return handler._json(400, {"error": str(error)})
-
-
-def _get_execution(handler, context, match, split, parameters, connection):
-    from sd_db import runner_exec
-
-    if not handler._session(context):
-        return handler._json(403, {"error": f"Reload the page to read command details: {SESSION_ENDED}"})
-    try:
-        if set(parameters) - {"offset"} or any(len(values) != 1 for values in parameters.values()):
-            raise ValueError("Provide one output offset.")
-        offset = parameters.get("offset", ["0"])[0]
-        if not re.fullmatch(r"[0-9]{1,10}", offset):
-            raise ValueError("Invalid output offset.")
-        return handler._json(200, runner_exec.read_execution(connection, int(match[1]), offset=int(offset)))
     except (ValueError, SdDbError) as error:
         return handler._json(400, {"error": str(error)})
 
@@ -638,8 +593,7 @@ ROUTES: dict[str, tuple[Route, ...]] = {
               _post_palette_run),
         Route("POST", r"/api/skill-reviews/([1-9][0-9]*)/apply", "/api/skill-reviews/1/apply", _post_skill_review),
     ),
-    "activity": (
-        Route("GET", r"/api/executions/([1-9][0-9]{0,18})", "/api/executions/1", _get_execution),
+    "jobs": (
         Route("POST", r"/api/(jobs|builds)/([a-z0-9][a-z0-9_-]{0,99})/(retry|cancel)", "/api/jobs/backup/retry",
               _post_operation),
     ),
@@ -658,15 +612,13 @@ ROUTES: dict[str, tuple[Route, ...]] = {
     ),
     "management": (
         Route("POST", "/api/repos/refresh", "/api/repos/refresh", _post_repos_refresh),
-        Route("POST", "/api/satellites/refresh", "/api/satellites/refresh", _post_satellites_refresh),
-        Route("POST", "/api/shared-upload/regenerate", "/api/shared-upload/regenerate", _post_upload_regenerate),
         Route("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope)",
               "/api/repos/lane-host", _post_repo_setting),
     ),
     "items": (
         Route("POST", "/api/items", "/api/items", _post_items),
         Route("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task"
-                      r"|/stage|/park|/revive|/draft-email|/file-issue|/experiment)?", "/api/notes/1/resolve",
+                      r"|/stage|/park|/revive|/draft-email|/file-issue)?", "/api/notes/1/resolve",
               _post_item),
     ),
 }
