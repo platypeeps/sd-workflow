@@ -25,6 +25,7 @@ import sd_release
 from sd_lane_base import (
     BIN,
     BLOCKED,
+    BUILDS_STOPPED,
     BUSY_REFUSAL,
     DEFERRED_REFRESH,
     HUB_RETRIES,
@@ -1148,7 +1149,7 @@ def claim_entry(queue: Queue, token: str, *, only: int | None = None) -> dict[st
         for row in entries:
             if runnable(row) and (only is None or row.get("item") == only):
                 if stopped[0]:
-                    raise LaneError(stopped[0], code="builds_stopped")
+                    raise LaneError(stopped[0], code=BUILDS_STOPPED)
                 row.update(status="running", started_at=stamp_now(), step="prepare",
                            holder={"host": host, "pid": os.getpid(), "token": token},
                            lease_until=prepare_lease())

@@ -1079,7 +1079,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             raise Lost
         self.hub_down, self.down_since = False, None
         row = self.fresh()
-        if row["cancel_requested"] and row["step"] in build.CANCELLABLE:
+        if row["cancel_requested"] and row["step"] in build.STOPPABLE:
             if not self.end_group(process.pid, process):
                 raise Survivor(f"process group {process.pid} still had a process after SIGKILL at a cancel")
             raise Cancelled
@@ -1194,8 +1194,10 @@ class DraftSupervisor(Supervisor):
     def ended(self) -> dict:
         try:
             return self.walked()
-        except (Lost, Cancelled):
+        except Lost:
             return {"run": self.ident, "outcome": None, "why": "the run ended or moved under this supervisor"}
+        except Cancelled:  # the emergency stop's alone: no draft run takes an operator's cancel (sd:16550)
+            return self.finish("cancelled", self.fresh()["cancel_requested"] or "cancelled")
         except TimedOut as timed:
             return self.finish("timed_out", f"the draft ran past {self.timeout:g} s; its group was ended{timed}")
         except Survivor as survivor:

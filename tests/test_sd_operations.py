@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import getpass
 import importlib
 import io
 import json
@@ -1152,11 +1153,12 @@ class OperationsCLI(unittest.TestCase):
         database = self.pickup_database()
         kick = Mock(return_value={"ok": True, "why": ""})
         runs = [{"what": "build 12", "item": 5, "repo": "/fixture/a", "host": "the hub", "step": "building",
-                 "started": True, "first": "", "end": "sd builds cancel 12"},
+                 "started": True, "ending": False, "first": "", "end": "sd builds cancel 12"},
                 {"what": "teammate run 14", "item": 7, "repo": "/fixture/c", "host": "its lead's session", "step": "building",
-                 "started": True, "first": "stop its builder in its lead's session", "end": "sd builds beat 7 --end"},
+                 "started": True, "ending": False, "first": "stop its builder in its lead's session",
+                 "end": "sd builds beat 7 --end"},
                 {"what": "build 13", "item": 6, "repo": "/fixture/b", "host": "work", "step": "worktree",
-                 "started": False, "first": "", "end": ""}]
+                 "started": False, "ending": False, "first": "", "end": ""}]
         with patch.object(cli, "kickstart_dispatch", kick, create=True):
             for words in (("stop",), ("stop", "--reason", "x", "--belongs-to", "/fixture/a"), ("resume",)):
                 with self.subTest(words=words), self.assertRaises(cli.WorkRefusal):
@@ -1186,6 +1188,32 @@ class OperationsCLI(unittest.TestCase):
             self.assertRegex(self.call("builds", "pickup")[1], r"resumed every repository at \S+ by \S+: checked")
         with contextlib.closing(connect(database)) as reader:
             self.assertIsNone(build.stop_said(reader))
+
+    def test_builds_pickup_stop_now_ends_what_runs_and_goes_with_stop_alone(self):
+        """sd:16550: `stop` lets what runs finish and `stop --now` ends it, also after a plain stop; the list says what
+        ends and where to stop the rest."""
+        build = importlib.import_module("sd_db.build")
+        from sd_db.database import connect
+        database = self.pickup_database()
+        runs = [{"what": "build 12", "item": 5, "repo": "/fixture/a", "host": "the hub", "step": "building",
+                 "started": True, "ending": True, "first": "", "end": "sd builds cancel 12"},
+                {"what": "session 0f0f0f0f", "item": None, "repo": "/fixture/b", "host": "work", "step": "live",
+                 "started": True, "ending": False, "first": "stop it in its own window on work", "end": ""}]
+        for words in (("--now",), ("on", "--now", "--reason", "x"), ("resume", "--now", "--reason", "x"),
+                      ("off", "--now", "--reason", "x", "--belongs-to", "/fixture/a")):
+            with self.subTest(words=words), self.assertRaisesRegex(cli.WorkRefusal, "--now goes with stop"):
+                self.call("builds", "pickup", *words)
+        for words, now in ((("stop",), None), (("stop", "--now"), getpass.getuser()), (("stop",), getpass.getuser())):
+            with self.subTest(words=words), patch("sd_db.build_paused.still_running", Mock(return_value=runs)):
+                code, output = self.call("builds", "pickup", *words, "--reason", "runaway spend")
+                self.assertEqual(code, 0)
+                self.assertEqual("ended what ran too; resume starts it again" in output, now is not None)
+                with contextlib.closing(connect(database)) as reader:
+                    self.assertEqual(build.paused_repos(reader)["paused"][build.EVERY].get("now"), now)
+        self.assertIn("  ends now: build 12, sd:5 in /fixture/a, building on the hub; it stops at its next check, "
+                      "within minutes\n", output)
+        self.assertIn("  still runs: session 0f0f0f0f, /fixture/b, live on work; end it: stop it in its own window on "
+                      "work\n", output)
 
     def test_builds_pickup_pauses_and_resumes_one_repository(self):
         """sd:11820: `pickup off --belongs-to` pauses that repository alone, bare `pickup` lists it with since and who,

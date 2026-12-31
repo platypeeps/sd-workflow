@@ -32,6 +32,7 @@ from .build_base import (
     RETRIES,
     SCOPE,
     STALE_SECONDS,
+    STOPPED,
     BuildRefused,
     _age,
     _ahead,
@@ -55,6 +56,7 @@ from .build_base import (
 )
 from .build_claim import hold_key, hold_until
 from .build_lane import _skip
+from .build_paused import stop_marked
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host
@@ -96,8 +98,10 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             # still waits, parked, with its commits on the branch, once the lead's copy is answered.
             for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running")[:1]:
                 add_note(connection, member["item"], "question", question)
-        # An empty run is still building, so a cancel may have come since its last beat: `_settle` ends it.
-        if outcome == "done" and not (empty is not None and row["cancel_requested"]):
+        # An empty run is still building, so a cancel may have come since its last beat: `_settle` ends it. The
+        # emergency stop's mark ends no builder that finished (sd:16550).
+        if outcome == "done" and not (empty is not None and row["cancel_requested"]
+                                      and not stop_marked(row["cancel_requested"])):
             stamp = clock()
             if empty is not None:
                 _empty(connection, row, dict(empty), stamp)
@@ -499,6 +503,9 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
     second loss at the same step blocks the bundle. A run with
     `cancel_requested` ends cancelled whatever its outcome: no fresh row,
     and each item back at ready parked, so auto-pickup leaves it (sd:9222).
+    One the emergency stop marked (`stop_marked`) is queued again, unparked,
+    in place of a cancel or a loss, and the claim after Resume goes on where
+    it stopped; a block of its own still blocks (sd:16550).
 
     `read` is the row the reap decided on; nothing happens unless every
     `REAP_READS` column still holds its value (a cancel since then moves it).
@@ -544,8 +551,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
         _cancel_unwanted(connection, lead, ident, stamp)
-        retry = None
-        if row["outcome"] == "cancelled" or row["cancel_requested"]:
+        retry, outcome, stopped = None, row["outcome"], stop_marked(row["cancel_requested"])
+        if (outcome == "cancelled" or row["cancel_requested"]) and not stopped:
             for member in members:
                 connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                    (stamp, row["detail"], member["id"]))
@@ -565,6 +572,16 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
                 add_note(connection, member["item"], "comment",
                          f"Build run {ident} hit the builder account's usage limit at step {row['step']}; "
                          f"build {member['id']} queued again; {host} builds from {until}")
+        elif stopped:
+            outcome = STOPPED
+            connection.execute("UPDATE runner_run SET outcome = ? WHERE id = ?", (outcome, ident))
+            for member in members:
+                connection.execute("UPDATE build SET status = 'queued', started = NULL, ended = NULL, "
+                                   "result = NULL WHERE id = ?", (member["id"],))
+                _move(connection, member["item"], "ready", f"build run {ident} {row['cancel_requested']}")
+                add_note(connection, member["item"], "comment",
+                         f"Build run {ident} was {row['cancel_requested']} at step {row['step']}; build "
+                         f"{member['id']} goes on at Resume, on its branch; worktree {row['work_path']} kept")
         elif row["outcome"] in LOSSES:
             marks = ", ".join("?" for _ in LOSSES)
             losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE build = ? AND step IS ? "
@@ -598,7 +615,7 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
                           f"log {row['log_path'] or 'none'}, worktree {row['work_path']}")
                 _block(connection, members, reason, stamp)
                 _park(connection, ident, lead, stamp)
-        return {"run": ident, "outcome": row["outcome"], "retry": retry, "blocked": block}
+        return {"run": ident, "outcome": outcome, "retry": retry, "blocked": block}
 
 
 def _built(connection, row, members: list[dict]) -> list[int]:

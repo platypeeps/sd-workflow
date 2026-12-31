@@ -123,7 +123,7 @@ def _places(connection, lib) -> dict[str, list[tuple]]:
 
 def panel(connection, item: int, now: str) -> dict | None:
     """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names that
-    Start preview cannot name either, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
+    Start preview cannot name either once no restart is pending, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
 
     `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`), `off`,
     or `none` for an item that is no preview item yet, which has no places, slices or size.
@@ -148,7 +148,7 @@ def panel(connection, item: int, now: str) -> dict | None:
     pending = not shown and (hidden if everyone else served)
     document = {"error": "", "turns": said, "restart": f"launchctl kickstart -k gui/{os.getuid()}/{runtime.LABEL}" if pending else ""}
     if not (everyone or here or places):
-        return None if controls["start"]["why"] else {**document, "state": "none", "controls": controls}
+        return None if controls["start"]["why"] and not pending else {**document, "state": "none", "controls": controls}
     slices, size = _measured(connection, lib, item, places, now)
     return {**document, "state": "everyone" if everyone else "here" if here else "off", "controls": controls,
             "places": [place for _, _, place in places], "slices": slices, "size": size}
@@ -163,7 +163,7 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
     said = list(PARTS.get(item, ()))
     for page in (*served, *hidden):
         if page.routes:  # a plugin's part (sd:16358) has none
-            said.append(f"the page {page.section} at {', '.join(page.routes)}")
+            said.append(f"the page {page.section} at {', '.join([*page.routes, *(pattern for pattern, _ in page.more)])}")
         said += [f"the route {route.path or route.pattern}" for route in (*page.api, *page.raw)]
         said += [f"the route {upload.path}" for upload in page.uploads]
         said += [f"the job {action.label}" for action in page.actions]

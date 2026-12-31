@@ -725,6 +725,19 @@ class TheControls(PreviewCase):
             self.assertEqual((len(found["turns"]), found["restart"]), (5, ""))
             self.press("off")
             self.assertIn("kickstart", self.panel()["restart"], "it is still served until the next one")
+            # Its last slice landed and its preview stopped: nothing names it and it cannot start, but it is served.
+            self.declare(self.checkout, {"kind": "none"})
+            self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.train,))
+            found = self.panel() or {}
+            self.assertEqual((found.get("state"), self.offered() if found else None), ("none", []))
+            self.assertIn("kickstart", found["restart"])
+        self.assertIsNone(self.panel(), "the restart hid the page, so nothing is left to say")
+
+    def test_a_pages_further_addresses_are_named(self):
+        """`Page.more`: a row's own page turns on with the page it belongs to."""
+        page = pages.Page("Trial", ("/trial", "/try"), "a.html", "", more=((r"/trial/[0-9]+", "b.html"),), preview=self.train)
+        with mock.patch.dict(pages.OFF, {"trial": page}):
+            self.assertEqual(preview._turns(self.train)[0], ["the page Trial at /trial, /try, /trial/[0-9]+"])
 
     def test_a_plugins_part_with_no_page_counts_and_names_no_address(self):
         """A part (sd:16358) has writes and no route: `pages.PARTS` holds it once it is served, `pages.OFF` until then."""

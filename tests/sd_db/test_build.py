@@ -26,6 +26,7 @@ from sd_db import (
     recovery,
     remote,
     runner,
+    sessions,
     ship,
     today,
     workflow,
@@ -6735,6 +6736,107 @@ class Hosts(Case):
         self.assertEqual([found[f"build {here['build']}"][key] for key in ("item", "repo", "started")],
                          [here["members"][0]["item"], A, True])
         self.assertEqual((found["lane entry one"]["item"], found["lane entry one"]["repo"]), (71, "example/repo"))
+
+    def requested(self, run):
+        return build.run(self.db, run["id"])["cancel_requested"]
+
+    def stop(self, *, now=False, by="operator"):
+        return build.set_paused(self.db, build.EVERY, True, by=by, reason="fixture stop", now=now)
+
+    def test_a_stop_now_marks_each_hosts_run_to_end_and_a_plain_stop_marks_none(self):
+        """sd:16550: `now` asks each open run of every host to end at its next beat, but one the lane may hold; a
+        plain stop asks none, `now` upgrades it and keeps who stopped first, and no plain stop takes it back."""
+        here, there = self.running(self.item()), self.satellite_run()
+        build.write(self.db, here["id"], step="reviewing")
+        self.stop(by="first")
+        self.assertEqual((self.requested(here), self.requested(there)), (None, None), "what runs finishes")
+        self.assertIsNone(build.stop_said(self.db, now=True))
+        self.stop(now=True, by="second")
+        self.assertEqual((self.requested(here), self.requested(there)), (f"{build.STOP_MARK}second",) * 2)
+        self.stop(by="third")
+        entry = build.paused_repos(self.db)["paused"][build.EVERY]
+        self.assertEqual((entry["by"], entry["now"]), ("first", "second"))
+        self.assertIsNotNone(build.stop_said(self.db, now=True))
+        self.assertEqual({row["what"]: row["ending"] for row in build.still_running(self.db, now=True)},
+                         {f"build {here['build']}": True, f"build {there['build']}": True})
+
+    def test_a_stop_now_lets_a_run_at_the_lanes_door_finish(self):
+        """sd:16550: from `enqueuing` on the lane may hold the branch, so half a landing is never cut."""
+        run = self.running(self.item())
+        build.write(self.db, run["id"], step="enqueuing")
+        self.stop(now=True)
+        self.assertIsNone(self.requested(run))
+        [row] = build.still_running(self.db, now=True)
+        self.assertEqual((row["step"], row["ending"]), ("enqueuing", False))
+
+    def test_a_stop_now_is_for_every_repository_alone(self):
+        """sd:16550: a repository's pause and a Resume end nothing, so neither takes `now`."""
+        for repo, paused in ((A, True), (build.EVERY, False)):
+            with self.subTest(repo=repo), self.assertRaisesRegex(build.BuildRefused, "only the stop of every build"):
+                build.set_paused(self.db, repo, paused, by="operator", reason="fixture", now=True)
+        self.assertEqual(build.paused_repos(self.db)["paused"], {})
+
+    def test_a_build_the_stop_ended_goes_on_at_resume_with_nothing_spent(self):
+        """sd:16550: ended by the stop, a build waits unparked and Resume opens it at its step, in its session, round
+        and worktree; it is no loss, though the reap found its supervisor gone."""
+        for outcome in ("cancelled", "interrupted"):
+            with self.subTest(outcome=outcome):
+                run = self.running(item := self.item())
+                build.write(self.db, run["id"], step="fixing", session_id="session-stopped", review_round=2)
+                self.stop(now=True)
+                ended = build.end(self.db, run["id"], outcome, "fixture end")
+                assert ended is not None
+                self.assertEqual((ended["retry"], ended["blocked"]), (None, None))
+                row = build.run(self.db, run["id"])
+                self.assertEqual((row["outcome"], row["released_at"] is None), (build.STOPPED, False))
+                self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", run["build"]), "queued")
+                self.assertEqual(item_state(self.db, item)["item"]["status"], "ready", "not parked")
+                self.assertIsNone(self.claim(hosts=HUB), "held until Resume")
+                build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+                again = build.run(self.db, self.claim(hosts=HUB)["id"])
+                self.assertEqual({key: again[key] for key in ("build", "step", "session_id", "review_round", "branch",
+                                                              "work_path")},
+                                 {"build": run["build"], "step": "fixing", "session_id": "session-stopped",
+                                  "review_round": 2, "branch": run["branch"], "work_path": run["work_path"]})
+                build.end(self.db, again["id"], "cancelled", "fixture")
+
+    def test_a_cancel_wins_over_the_stop_and_parks(self):
+        """sd:16550, cost of the ruling: a build the operator wants gone is cancelled, before or after the stop."""
+        for first in ("cancel", "stop"):
+            with self.subTest(first=first):
+                run = self.running(item := self.item())
+                build.write(self.db, run["id"], step="building")
+                for act in (("cancel", "stop") if first == "cancel" else ("stop", "cancel")):
+                    if act == "stop":
+                        self.stop(now=True)
+                        continue
+                    state = operations.build_state(self.db, run["build"])
+                    operations.cancel_build(self.db, run["build"], expected_revision=state["revision"], who="operator")
+                self.assertFalse(build.stop_marked(self.requested(run)), self.requested(run))
+                build.end(self.db, run["id"], "cancelled", "fixture end")
+                self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", run["build"]), "cancelled")
+                self.assertEqual(item_state(self.db, item)["item"]["status"], "parked")
+                build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+
+    def test_a_stop_now_lists_each_live_session_and_ends_none(self):
+        """sd:16550: a session may hold unsaved work, so the stop names where to stop it; a builder's own session is
+        its build's row, and a plain stop lists no session."""
+        run = self.running(self.item())
+        build.write(self.db, run["id"], step="building", session_id="builder-session")
+        for session in ("builder-session", "operator-session"):
+            sessions.beat(self.db, session, machine="work", cwd="/fixture/tree", found=[])
+        self.assertEqual([row["what"] for row in build.still_running(self.db)], [f"build {run['build']}"])
+        [_, live] = build.still_running(self.db, now=True)
+        self.assertEqual((live["what"], live["repo"], live["host"], live["ending"], live["first"], live["end"]),
+                         ("session operator", "/fixture/tree", "work", False, "stop it in its own window on work", ""))
+
+    def test_a_stop_now_says_which_lane_entry_ends_and_which_finishes(self):
+        """sd:16550: a check ends, and a merge that began finishes."""
+        for ident, step in (("one", "merge"), ("two", "prepare"), ("three", "train")):
+            record_state(self.db, "checkpoint", key=f"lane:v1:example/repo:{ident}",
+                         body={"id": ident, "item": 71, "status": "running", "step": step, "holder": {"host": "hub"}})
+        self.assertEqual({row["what"]: row["ending"] for row in build.still_running(self.db, now=True)},
+                         {"lane entry one": False, "lane entry two": True, "lane entry three": False})
 
     def running(self, item):
         """A hub run of `item` whose supervisor registered."""
