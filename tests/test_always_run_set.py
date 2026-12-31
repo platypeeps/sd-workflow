@@ -65,9 +65,10 @@ class TheDeclaredSet(unittest.TestCase):
         missing = [name for name in declared
                    if not (REPO_ROOT / f"{name.replace('.', '/')}.py").is_file()]
         self.assertEqual(missing, [], "a declared module is not a file")
-        # The dashboard's one joined with sd:16200: about 2 s, and it reads the whole package.
+        # The dashboard's own read its whole package: `test_criterion_12` joined with sd:16200, about 2 s, and the
+        # other two with sd:16619, 14 s and 1 s, after both failed one lane gate 73 minutes into its prepare.
         self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES + SHAPE_NAMES}
-                         | {"dashboard.tests.test_criterion_12"})
+                         | {f"dashboard.tests.{name}" for name in ("test_classic_retired", "test_criterion_12", "test_feedback")})
 
 
 if __name__ == "__main__":
