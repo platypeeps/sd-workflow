@@ -52,6 +52,16 @@ class GitConfigIsolation(unittest.TestCase):
                                           text=True, env=self.environment(scope), timeout=60, check=True)
                     self.assertEqual(done.stdout.strip(), "", f"{package} let the {scope} config through")
 
+    def test_a_module_that_borrows_the_dashboards_doubles_changes_no_setting_of_the_run(self) -> None:
+        """sd:16576: `sd_dashboard` turns Git's optional locks off for its own process when it is imported."""
+        probe = ("import importlib, os, sys, tests; before = dict(os.environ); importlib.import_module(sys.argv[1]); "
+                 "print(sorted(set(before.items()) ^ set(os.environ.items())))")
+        for module in ("tests.ship_double", "tests.test_quick_start"):
+            with self.subTest(module=module):
+                done = subprocess.run([sys.executable, "-c", probe, module], cwd=REPO_ROOT, capture_output=True, text=True,
+                                      env=clean_environment(), timeout=60, check=True)
+                self.assertEqual(done.stdout.strip(), "[]")
+
     def test_no_hand_built_git_env_shuts_out_the_maintenance_off_system_config(self) -> None:
         """A fixture env that sets the system config to nothing drops `tests/gitconfig` (sd:11033)."""
 

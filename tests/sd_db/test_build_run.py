@@ -4210,7 +4210,8 @@ class Supervise(Case):
                                               root=self.root / "worktrees"))
                 answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
                 resolve_note(self.db, asked)
-                add_note(self.db, self.items[0], "decision", after.format(answer=answer))
+                after = after.format(answer=answer)
+                add_note(self.db, self.items[0], "decision", after)
                 build.queue(self.db, self.items[:1], who="operator")
                 prompt = self.next_brief()
                 self.assertEqual((f"Ruling on note #{asked}: A (question: Which?)" in prompt, after in prompt),
@@ -5019,6 +5020,29 @@ class Supervise(Case):
             merged = commit(clash="theirs\n")
             self.assertEqual(supervisor.branch_delta(since, merged),
                              {"shared.txt": {5}, "undone.txt": {1}, "clash.txt": {1}})
+
+    def test_a_git_with_no_merge_tree_option_still_reads_a_clean_delta(self):
+        """sd:16585: `merge-tree -X` is git 2.43's, so on an older git no delta read and every blocker held. The option
+        only settles a conflict: a clean merge needs none, and one that conflicts still holds every blocker there."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, commit, code, main = self.edits()
+        since = commit(own=code("own", "return 1"))
+        fixed = commit(own=code("own", "return 2"))
+        read = build_run._read
+
+        def older(argv, **kwargs):
+            if "merge-tree" in argv and "-X" in argv:
+                raise build_run.Unread("git merge-tree failed: exit 129: error: unknown switch `X'")
+            return read(argv, **kwargs)
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"), \
+                patch_family(build_run, "_read", older):
+            whole = {"own.py": set(range(1, 7))}  # the branch added the file
+            self.assertEqual(supervisor.branch_delta(since, fixed), whole, "no merge of main")
+            merged = main(theirs=code("theirs", "pass"))
+            self.assertEqual(supervisor.branch_delta(since, merged), whole, "a clean merge of main")
+            clash = main(own=code("own", "return 3"), resolved=((), {"own": code("own", "return 3")}))
+            self.assertIsNone(supervisor.branch_delta(since, clash), "a conflict git cannot settle holds every blocker")
 
     def edits(self):
         """A scratch repository on `topic` off an empty `origin/main`: `commit` of `name=text` files, `code` for

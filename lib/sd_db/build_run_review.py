@@ -770,8 +770,11 @@ class ReviewSteps:
         the branch's commits do not read; a path either marks whole stays whole."""
         try:
             fork = _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head], env=self.env).strip()
-            merged = _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
-                            "-X", "ours", since, fork], env=self.env).strip()
+            tree = [*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages"]
+            try:
+                merged = _read([*tree, "-X", "ours", since, fork], env=self.env).strip()
+            except Unread:  # git before 2.43 has no `-X` here, and a clean merge needs none (sd:16585)
+                merged = _read([*tree, since, fork], env=self.env).strip()
             deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (merged, fork)]
             if not fork or any(delta is None for delta in deltas):
                 return None
