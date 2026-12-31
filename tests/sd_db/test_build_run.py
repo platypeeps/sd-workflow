@@ -1054,6 +1054,8 @@ class Stacked(Case):
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("stacked on feature/x: land by hand", ended["blocked"])
         self.assertIn("https://github.com/fixture/repo/pull/7", ended["blocked"])
+        run = self.db.execute("SELECT branch, authored_head FROM runner_run").fetchone()
+        self.assertEqual(run["authored_head"], support.git(self.repo, "rev-parse", run["branch"]), "a person lands it, so its tip is kept")
         [review] = self.calls("sd-review")
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])

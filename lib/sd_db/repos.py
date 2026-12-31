@@ -220,6 +220,11 @@ def _git(path: Path, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def branch_tip(repo: str, branch: str) -> str | None:
+    """The commit `branch` is at in the registered checkout `repo`; None when that does not read here."""
+    return _git(paths.expand(repo), "rev-parse", "--verify", "--quiet", "--end-of-options", f"refs/heads/{branch}^{{commit}}") or None
+
+
 def detect(path: Path | str) -> tuple[str | None, str | None]:
     """`(remote, mode)` read from the checkout, never typed by the operator.
 

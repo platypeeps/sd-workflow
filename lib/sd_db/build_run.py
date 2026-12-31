@@ -574,6 +574,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.ending = (outcome, detail, question, empty)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
+        if tip := repos.branch_tip(self.row["repo"], self.row["branch"]):  # what it built, once its branch is gone (sd:16624)
+            build.write(self.db, self.ident, authored_head=tip)
         skipped = self.skipped() if outcome == "blocked" else []
         ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped,
                           empty=empty)

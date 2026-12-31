@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,8 @@ COMMITTED = ("reviewing", "fixing", "enqueuing")
 LINES, DAYS, WAITING, PULLS = (2000, 8000), (1, 3), (3, 6), (2, 4)
 ADVICE = {"big": "Land what is reviewed now. Split what is left by area into slices that land in order.",
           "too_big": "Pause new work on this item until no slice waits for review."}
+#: How much of an ended run's added and removed lines main holds once it landed by hand. The first one had 428 of its 432 lines there.
+CARRIED = 0.9
 #: The policy modes of a repository whose main reaches others: a person reviews its pull requests.
 TEAM = ("org", "external")
 
@@ -402,24 +405,49 @@ def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], reposito
             "gate_seconds": last and last["seconds"], "pulls": pulls, "unread": unread}
 
 
-def _landed_by_hand(run, items: set[int], merged: set[str]) -> bool:
+def _patch(root: Path, *args: str) -> tuple[Counter[tuple[str, str]], Counter[tuple[str, str]]]:
+    """The patch `git *args` gives, each line with its file's header: the headers, modes and binary content, then the
+    text lines it adds and removes. The lines that say where a hunk sits are in neither."""
+    fixed: Counter[tuple[str, str]] = Counter()
+    text: Counter[tuple[str, str]] = Counter()
+    name, into = "", fixed
+    for line in pack_module("sd_review_material").read_git_material(root, [
+            *args, "--binary", "--full-index", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--"]).split("\n"):
+        if line.startswith("diff --git "):
+            name, into = line, fixed
+        elif line.startswith("@@ "):
+            into = text
+            continue
+        if line and not line.startswith("index "):
+            into[name, line] += 1
+    return fixed, text
+
+
+def _landed_by_hand(run, items: set[int]) -> bool:
     """Whether a run's branch with no lane entry is on main all the same (sd:16574): the branch, here and as last fetched,
-    and the worktree are gone, and since the run ended main has a commit that names one of `items`, other than the
-    `merged` ones, which the lane landed for the item's other runs. A repository that does not read proves nothing.
-    shortcut: a rebase merge puts several commits on main and the lane records one; read the range once lanes rebase.
+    and the worktree are gone, and main holds the tip the run ended at, or its work: the commits since then that name one
+    of `items` change every file the run changed, hold its modes and binary content, and hold `CARRIED` of the lines it
+    added and removed (sd:16624), as a review may still edit some. With no tip on the run's row, or a repository that does not read, nothing proves it.
+    shortcut: git may prune a squashed branch's tip weeks later, and the slice waits again; keep a ref if that happens.
     """
-    lib, git, ended = pack_module("sd_lib"), pack_module("sd_review_material").read_git_material, _instant(run["released_at"])
-    if ended is None or not run["repo"] or keys.disk(run["work_path"]).exists():
+    lib, git = pack_module("sd_lib"), pack_module("sd_review_material").read_git_material
+    ended, tip = _instant(run["released_at"]), run["authored_head"]
+    if ended is None or not re.fullmatch(r"[0-9a-f]{40,64}", tip or "") or not run["repo"] or keys.disk(run["work_path"]).exists():
         return False
     try:
         root = keys.expand(run["repo"])
         if git(root, ["for-each-ref", *(f"{place}/{run['branch']}" for place in ("refs/heads", "refs/remotes/origin"))]):
             return False
+        base = lib.branch_base(root)
+        if not git(root, ["rev-list", "--max-count=1", tip, f"^{base}", "--"]):
+            return True
+        fixed, text = _patch(root, "diff", f"{base}...{tip}")
         named = f"(^|[^[:alnum:]_])sd:({'|'.join(map(str, sorted(items)))})([^0-9]|$)"
-        found = git(root, ["rev-list", "--first-parent", f"--since={ended.isoformat()}", "-E", f"--grep={named}", lib.branch_base(root), "--"])
+        on_main, lines = _patch(root, "log", "--first-parent", "--diff-merges=first-parent", "--format=",
+                                f"--since={ended.isoformat()}", "-E", f"--grep={named}", base)
     except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError):
         return False
-    return not merged.issuperset(found.split())
+    return bool(fixed) and fixed <= on_main and (text & lines).total() >= CARRIED * text.total()
 
 
 def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
@@ -445,8 +473,6 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     closed: dict[tuple[str, str], datetime] = {}
     newest: dict[tuple[str, str], str] = {}
     worktrees: dict[tuple[str, str], Any] = {}
-    built = {run["branch"] for run in runs}
-    commits: set[str] = set()
 
     def slice_(state: str, title: str, repo: str | None, at, why: str = "") -> dict:
         return {"state": state, "title": title, "why": why, "repo": repo, "at": at if _instant(at) else None}
@@ -473,8 +499,6 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             landed.append({**slice_("landed", *named, entry.get("finished_at")),
                            "seconds": _span(_instant(entry.get("started_at")), _instant(entry.get("finished_at")))})
             merged[slot] = landed[-1]
-            if slot[1] in built:
-                commits.add(str(entry.get("merge_commit")))
         elif status in reads.LANE_RESERVED:
             ahead[slot] = slice_("lane", *named, entry.get("enqueued_at"), status)
         else:
@@ -499,7 +523,7 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
             if since and ended and since >= ended:
                 continue
-            if _landed_by_hand(run, items, commits):
+            if _landed_by_hand(run, items):
                 ahead.pop(slot, None)
                 first.pop(slot, None)
                 continue
