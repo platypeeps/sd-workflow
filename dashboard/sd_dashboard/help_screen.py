@@ -9,6 +9,8 @@ Two sources, both read on each request, so nothing here goes stale:
   (`LIVE`); `{item:<n>}` is that item's status and title from the database; `{count:<kind>}` is how many items of
   that kind are open. A value that does not read says why and the document lists it under `problems`; it is never
   left out or shown as a value. A line `![caption](/ui/help/<name>.svg)` is a figure (sd:11226).
+  Two lists are not in that file, so two branches that add a page do not conflict on it (sd:16538): `{pages}` is each
+  `## In Help (<place>)` section of `docs/pages/`, and `{parts}` the built-in plugins of the pack's `docs/_parts/`.
 
 The figures are archify drawings: the specs sit in `v2/help-diagrams/`. To redraw one, run archify's `deliver` on
 its spec, pass the page through `design_docs.lift`, and keep the result as a standalone `<svg>` (its `<style>`, then
@@ -28,12 +30,18 @@ from pathlib import Path
 
 from . import pack_library, pack_module
 
-__all__ = ["DOCS_SITE", "HELP", "LIVE", "SKILL", "document", "phrases", "sections"]
+__all__ = ["DOCS_SITE", "HELP", "LIVE", "SKILL", "document", "phrases", "sections", "text"]
 
 #: The pack checkout this dashboard runs from.
 ROOT = pack_library().parent
 SKILL = ROOT / "skills" / "sd-next" / "SKILL.md"
 HELP = Path(__file__).resolve().parent / "v2" / "help.md"
+#: One file per page, and one per built-in plugin: what each says in Help. A wheel carries both in `v2/help/`.
+SHIPPED = HELP.parent / "help"
+PAGES = SHIPPED / "pages" if SHIPPED.is_dir() else HELP.parents[2] / "docs" / "pages"
+PARTS = SHIPPED / "parts" if SHIPPED.is_dir() else ROOT / "docs" / "_parts"
+ENTRY = re.compile(r"^## In Help \((\d+)\)\n\n(.*?)\n*(?=^## |\Z)", re.S | re.M)
+PART = re.compile(r"---\ntitle: (.+)\nbuiltin: .+\norder: (\d+)\n(?:.*\n)*?---\n(.*)", re.S)
 #: A link in help.md opens a dashboard view: a path on this server, nothing else.
 LINK = re.compile(r"/[A-Za-z0-9/_?=&#.%-]*")
 #: But one: the pack's documentation site, which GitHub Pages builds from `docs/` (operator 2026-12-25, sd:15785).
@@ -213,6 +221,22 @@ def _inline(text: str, value) -> list[dict]:
     return parts
 
 
+def text() -> str:
+    """help.md with its two lists put in, each by place, then by file name."""
+    entries = sorted((int(place), page.name, entry) for page in PAGES.glob("*.md")
+                     for place, entry in ENTRY.findall(page.read_text(encoding="utf-8")))
+    parts = sorted((int(found[2]), page.name, found[1], found[3].strip()) for page in PARTS.glob("*.md")
+                   if (found := PART.fullmatch(page.read_text(encoding="utf-8"))))
+    for folder, listing in ((PAGES, entries), (PARTS, parts)):
+        if not listing:
+            raise ValueError(f"{folder} has no entry for Help")
+    names = [title for _, _, title, _ in parts]
+    listed = " ".join([f"{', '.join(names[:-1])} and {names[-1]} are the {len(names)} so far.",
+                       *(says for *_, says in parts if says)])
+    return (HELP.read_text(encoding="utf-8").replace("{pages}", "\n".join(entry for *_, entry in entries))
+            .replace("{parts}", listed))
+
+
 def sections(text: str, value) -> list[dict]:
     """help.md as `[{title, group?, blocks: [{kind: p|li, parts} | {kind: img, src, alt}]}]`.
 
@@ -285,7 +309,7 @@ def document(connection, *, now: str, live: str | None = None) -> dict:
         return cache[key]
 
     try:
-        body = sections(HELP.read_text(encoding="utf-8"), value)
+        body = sections(text(), value)
     except (OSError, UnicodeDecodeError, ValueError) as error:
         body = []
         problems.append(f"help.md did not read: {error}")

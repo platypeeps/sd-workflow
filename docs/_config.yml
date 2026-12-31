@@ -14,6 +14,11 @@ header_pages:
   - configuration.md
   - troubleshooting.md
 
+# One file per sidebar entry or built-in plugin, no page of its own: `_includes/` draws the lists from them.
+collections:
+  parts:
+    output: false
+
 # Working notes and generated output: not site pages.
 exclude:
   - work/

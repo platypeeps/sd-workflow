@@ -47,3 +47,8 @@ Last signal and the days in range come from each brief's `signal_topics`, which 
 record. Until then no brief records them, and the page says signal is not recorded, never quiet; a range with any
 brief that records none counts no topic as quiet. A failed brief read shows signal as not read, and a failed topic
 read says so with its cause. The Range dropdown sets the days, `?range=` in the address.
+
+## In Help (20)
+
+  - Briefs, at `/briefs`, under Today, built in, off on a new install, and turned on or off in Settings, under Plugins: the routine briefs, new first, one source per series; series that share the text before their first comma are one source; Mark read, or Mark all read; an area's page shows the same read state. Range goes from 1 day to 30 days, then All, the newest 1,000. Today lists the new ones of the day in one line; the rail counts the new ones of the last 7 days, the range the page opens with. Read opens a brief on its item page. Off, Today's briefs line and Timeline lane, Jobs' Cadence and an area's Briefs view go too.
+    Topics, the button at the right end of its bar, opens the research topics the briefs follow, at `/briefs/topics`: Add topic, Remove, Restore and Delete.

@@ -44,3 +44,7 @@ closes it, and a refused one stays in it with its text.
 
 Gap from the design: the read covers seven days; an older day says it was not
 read.
+
+## In Help (120)
+
+- Notes, at `/notes`, built in, off on a new install, and turned on or off in Settings, under Plugins: the last seven days, with merges, items and, while Vault is on, the daily note and the vault's areas, and quick notes to keep.

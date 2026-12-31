@@ -52,3 +52,11 @@ acknowledge: a task's Done (or Done → next occurrence for a repeating one), a
 brief's Seen, a report's Acknowledge, each with Undo. Seen is Today's mark,
 the snooze `today:brief:<stem>` held until the brief's text changes, so a
 brief seen here or on Today is seen in both; Not seen clears it.
+
+## In Help (190)
+
+- An area's own page, from the plugin that stands for the area: Overview, Tasks, Briefs and Reports, and any view the plugin adds, such as Votes or Phone line. The plugin's `<prefix>.repos` setting names the area's checkouts.
+
+## In Help (270)
+
+- [Personal](/places?realm=personal), under Areas: what no plugin's area claims: its apps and sites, and links that open Tasks, Ideas, Followups, Briefs, Reports and Tickets with Personal picked.

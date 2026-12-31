@@ -83,3 +83,7 @@ Skills view. `GET /api/skills/usage` (`skills_screen.usage`) counts every
 skills per week, this week first, and this week's ten most used, each a link
 to its catalog row. It is read the first time the view shows; a failed read
 is a row naming it. `/metrics#view=skills` opens this view with its query.
+
+## In Help (200)
+
+- Skills, at `/skills`, built in, off on a new install, and turned on or off in Settings, under Plugins: the skills the command pack ships (Catalog, Sources, Usage) and the repositories watched for ideas (Watched).

@@ -55,6 +55,10 @@ Root-Is-Purelib: true
 Tag: {TAG}
 """
 
+#: The two lists Help draws from outside the package (sd:16538): each ships as `v2/help/<name>/`.
+HELP_LISTS = {"pages": HERE / "docs" / "pages", "parts": HERE.parent / "docs" / "_parts"}
+
+
 def _members() -> list[tuple[str, Path]]:
     """Everything that ships, as `(arcname, path)`, sorted for reproducibility.
 
@@ -68,6 +72,14 @@ def _members() -> list[tuple[str, Path]]:
         if path.suffix in (".pyc", ".pyo"):
             continue
         members.append((str(path.relative_to(HERE)), path))
+    for name, folder in HELP_LISTS.items():
+        shipped = f"{NAME}/v2/help/{name}"
+        if (HERE / shipped).is_dir():  # an unpacked source distribution: the walk above has them
+            continue
+        pages = sorted(folder.glob("*.md"))
+        if not pages:
+            raise FileNotFoundError(f"Help's {name} are not in {folder}: build from a pack checkout")
+        members += [(f"{shipped}/{page.name}", page) for page in pages]
     return members
 
 

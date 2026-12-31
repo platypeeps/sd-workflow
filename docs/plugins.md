@@ -272,12 +272,8 @@ The built-in Slack plugin, at `plugins/slack/`, is the example.
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, Machines, at `plugins/machines/`, Activity, at `plugins/activity/`, Publishing, at `plugins/publish/`, Experiments, at `plugins/project/`, Slack, at `plugins/slack/`, and Jobs, at `plugins/jobs/`, are built in; each is also a plugin to read as an example.
-Sessions, Jira, Publishing, Experiments and Slack have no page.
-Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
-With Jira off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
-Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.
-Slack feeds Messages; with it off, Messages stays and says that nothing feeds it, and `sd reports messages` refuses.
+{% include built-in.md field="builtin" %} are built in; each is also a plugin to read as an example.
+{% include built-in.md field="about" %}
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.
@@ -293,6 +289,7 @@ For a plugin folder of your own with that name, write `./messages`.
 
 - Off, its pages, their API and its sidebar entry are gone after a dashboard restart. Its own commands, such as `sd reports messages`, refuse at once and write nothing.
 - The machine config's list `plugins_off` holds the names that are off. No list means that every built-in is on.
+- What Help and this site say of it is in one file, `docs/_parts/<prefix>.md`, with its page's Help entry in `dashboard/docs/pages/`.
 - It has no update of its own: it moves with the pack, and `sd plugin update` leaves it alone.
 - A plugin that you installed with the same prefix keeps it, and the built-in stays out until you remove that plugin. While the built-in is on, a new plugin cannot take its prefix.
 

@@ -52,7 +52,7 @@ PROMPT = ("You answer one question the operator typed in the chat pane of their 
           "files in the working directory with Read, Grep and Glob. You cannot run commands or change anything, so "
           "never say you did. Answer in plain text, briefly, and say what you do not know.\n"
           "For a question on setup, advice or a fault of the sd framework, first read its documentation in "
-          f"{DOCS}: start from troubleshooting.md, then the page it links. Answer from it and name the address of each "
+          f"{DOCS}: start from troubleshooting.md, then the page it links; the text of an include tag is in _parts/. Answer from it and name the address of each "
           f"page you used, {DOCS_SITE}<page>.html#<heading>. When they do not cover it, say so.")
 
 

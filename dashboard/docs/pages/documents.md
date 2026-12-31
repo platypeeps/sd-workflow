@@ -50,3 +50,7 @@ served `*.app.html` to Today as a view of its own. Only that page's response
 carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, plus its
 `Last-Modified`; every other response, a 404 under the same key included,
 keeps `'none'` and `DENY`. A pinned file that is skipped or gone is no view.
+
+## In Help (110)
+
+- [Documents](/documents): every document and generated report on disk.

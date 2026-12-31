@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -20,6 +22,7 @@ from unittest.mock import patch
 
 from sd_dashboard import help_screen, v2
 from sd_db import create_item, workflow
+from sd_db.paths import git_env
 from support import NOW, ScreenCase
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import SHELL, STAND_IN
@@ -128,14 +131,14 @@ class TheLiveValues(ScreenCase):
     def test_hub_and_satellites_names_the_jev_switch_off(self):
         # A satellite whose profile does not opt in has Jev switched off
         # by machine-setup; Help says so and how to opt in (sd:11766).
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         section = body.split("## Hub and satellites", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`jev off`", section)
         self.assertIn("`.optional`", section)
 
     def test_help_md_uses_only_tokens_a_source_reads(self):
         seen = []
-        help_screen.sections(help_screen.HELP.read_text(encoding="utf-8"),
+        help_screen.sections(help_screen.text(),
                              lambda token, name: seen.append((token, name)) or {"live": f"{token}:{name}", "value": "x"})
         self.assertTrue(seen)
         self.assertEqual([pair for pair in seen if pair[0] == "live" and pair[1] not in help_screen.LIVE], [])
@@ -166,7 +169,7 @@ class TheLiveValues(ScreenCase):
                 help_screen.sections(f"## A\n\n[x]({href})\n", lambda token, name: {})
 
     def test_help_md_links_the_documentation_site(self):
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         self.assertIn(f"]({help_screen.DOCS_SITE})", body)
 
     def test_markup_and_non_ascii_stay_text(self):
@@ -181,15 +184,19 @@ MOVED = [DOCS / f"{name}.md" for name in ("installation", "configuration", "prov
                                          "tasks")]
 
 
+def source(page: Path) -> str:
+    """A page as its reader gets it: Help with its lists put in."""
+    return help_screen.text() if page == help_screen.HELP else page.read_text(encoding="utf-8")
+
+
 def reference() -> str:
     """Help and the pages its sections moved to, without fenced blocks, whose fences would shift code spans."""
-    return "\n".join(re.sub(r"(?ms)^```.*?^```$", "", page.read_text(encoding="utf-8"))
+    return "\n".join(re.sub(r"(?ms)^```.*?^```$", "", source(page))
                      for page in [help_screen.HELP, *MOVED])
 
 
 def section(title: str, page: Path = help_screen.HELP) -> str:
-    body = page.read_text(encoding="utf-8")
-    return body.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+    return source(page).split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
 
 
 class TheSetup(unittest.TestCase):
@@ -466,7 +473,7 @@ class TheDocsPages(unittest.TestCase):
     """sd:15970: Help keeps what daily use needs; the reference sections live on the documentation site."""
 
     def test_each_moved_section_is_on_its_page_and_left_no_stub_in_help(self):
-        kept = help_screen.HELP.read_text(encoding="utf-8")
+        kept = help_screen.text()
         for name, titles in MOVED_SECTIONS.items():
             text = (DOCS / f"{name}.md").read_text(encoding="utf-8")
             for title in titles:
@@ -481,7 +488,7 @@ class TheDocsPages(unittest.TestCase):
         # The site is public. Built from two parts, so this file does not hold the word either.
         for page in [help_screen.HELP, *MOVED]:
             with self.subTest(page=page.name):
-                self.assertNotIn("mez" + "mo", page.read_text(encoding="utf-8").lower())
+                self.assertNotIn("mez" + "mo", source(page).lower())
 
     def test_help_links_each_page_that_took_its_text(self):
         text = section("Where answers live")
@@ -497,7 +504,7 @@ class TheDocsPages(unittest.TestCase):
                 self.assertIsNone(re.search(r"\{(live|item|count):|\{\{|\{%|\]\(/", text))
 
     def test_help_and_each_page_a_reader_gets_stuck_on_link_the_troubleshooting_page(self):
-        first = help_screen.HELP.read_text(encoding="utf-8").split("\n## ")[1]
+        first = help_screen.text().split("\n## ")[1]
         self.assertIn(f"]({help_screen.DOCS_SITE}troubleshooting.html)", first)
         for page in ("index", "quickstart", "installation", "machines", "unattended-mac", "plugins"):
             with self.subTest(page=page):
@@ -537,7 +544,7 @@ class TheGroups(unittest.TestCase):
     """sd:12649: help.md groups its sections under seven standard headings; every section survives in one."""
 
     def test_help_md_groups_every_section_under_the_standard_headings_in_order(self):
-        text = help_screen.HELP.read_text(encoding="utf-8")
+        text = help_screen.text()
         self.assertEqual([line[2:] for line in text.splitlines() if line.startswith("# ")], list(HELP_GROUPS))
         found = help_screen.sections(text, lambda token, name: {"live": f"{token}:{name}", "value": "x"})
         self.assertEqual([(section.get("group"), section["title"]) for section in found],
@@ -552,7 +559,7 @@ class TheGroups(unittest.TestCase):
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: a link to /health opened the server's probe, not a page.
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         links = re.findall(r"(?<!!)\[[^\]]+\]\((/[^)\s]*)\)", body)
         self.assertIn("/tasks", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
@@ -642,7 +649,7 @@ class TheFigures(unittest.TestCase):
         self.assertIsNone(re.search(r"\son[a-z]+=", body))
 
     def test_each_figure_help_md_shows_is_a_served_svg_that_parses(self):
-        figures = FIGURE.findall(help_screen.HELP.read_text(encoding="utf-8"))
+        figures = FIGURE.findall(help_screen.text())
         self.assertEqual(len(figures), 3, figures)
         for alt, src in figures:
             with self.subTest(src=src):
@@ -700,15 +707,16 @@ class TheCoverage(ScreenCase):
 
     #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
     #: the plugin may not serve on this machine is refused.
+    #: A built-in plugin's page says its own address, so a new one changes no line here (sd:16538).
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home",
-              "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
-              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics",
-              "Tickets": "/issues", "Skills": "/skills", "Decide": "/decide", "Machines": "/machines", "Activity": "/activity",
-              "Jobs": "/jobs"}
+              "Research": "/research", "GitHub": "/github",
+              **{section: route for page in sorted(help_screen.ROOT.glob("plugins/*/pages/*.py"))
+                 for section, route in re.findall(r'\bsection="([^"]+)",(?:(?!section=)[\s\S])*?\broutes=\((?:"([^"]+)")?', page.read_text(encoding="utf-8"))
+                 if route}}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
         """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Tickets (sd:16363) and Skills (sd:16356) too."""
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         named = dict(re.findall(r"^- \[([^\]]+)\]\((/[^)\s]*)\)", body, re.M))
         self.assertIn("- Skills, at `/skills`, built in", body)
         self.assertIn("- Tickets, at `/issues`, built in", body)
@@ -718,14 +726,14 @@ class TheCoverage(ScreenCase):
         self.assertIn("counted on Metrics, under Settled", body)
 
     def test_help_md_links_every_rail_page(self):
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         links = set(re.findall(r"\]\((/[^)\s]*)\)", body))
         self.assertEqual([page for page in GROUPS if page not in self.PLUGIN and v2.SECTIONS.get(page) not in links], [])
         self.assertEqual([page for page, route in self.PLUGIN.items() if page in v2.SECTIONS or f"- {page}, at `{route}`" not in body],
                          [])
 
     def test_help_md_counts_every_item_kind(self):
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = help_screen.text()
         self.assertEqual([kind for kind in workflow.schema_kinds(self.connection) if f"{{count:{kind}}}" not in body], [])
 
     def test_a_count_token_reads_the_open_items_of_its_kind(self):
@@ -737,6 +745,63 @@ class TheCoverage(ScreenCase):
         self.assertEqual(live(document, "count:task")["value"], "2 open")
         self.assertEqual(live(document, "count:idea")["value"], "0 open")
         self.assertIn("count:nothing did not read: no item kind nothing", document["problems"])
+
+
+class ThePerPageFiles(ScreenCase):
+    """sd:16538: each built-in slice edited the same lines of Help and the docs, so every two of them conflicted."""
+
+    def test_two_branches_that_each_add_a_built_in_merge_and_help_lists_both(self):
+        root = Path(self.tmp.name) / "pack"
+        paths = {"HELP": root / "help.md", "PAGES": root / "pages", "PARTS": root / "docs" / "_parts"}
+        shutil.copytree(help_screen.PAGES, paths["PAGES"])
+        shutil.copytree(help_screen.PARTS.parent, root / "docs", ignore=shutil.ignore_patterns("work", "fleet", "design", "images", "dashboard"))
+        shutil.copy(help_screen.HELP, paths["HELP"])
+        # A commit hook exports its index: the fixture's git must not write it.
+        index = Path(self.tmp.name) / "operator-index"
+        hook = patch.dict(os.environ, {"GIT_INDEX_FILE": str(index)})
+        hook.start()
+        self.addCleanup(hook.stop)
+
+        def git(*args):
+            done = subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", *args],
+                                  capture_output=True, text=True, check=False, timeout=60, env=git_env())
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("commit", "-q", "-m", "base")
+        before = help_screen.text()
+        for name in ("Alpha", "Beta"):
+            git("checkout", "-q", "-b", name, "main")
+            (paths["PAGES"] / f"{name.lower()}.md").write_text(f"# {name}\n\n## In Help (310)\n\n- {name}, at `/{name.lower()}`: é <b>.\n", encoding="utf-8")
+            (paths["PARTS"] / f"{name.lower()}.md").write_text(
+                f"---\ntitle: {name}\nbuiltin: {name.lower()}\norder: 180\nwhen_off: >-\n  With {name} off, no row.\n---\n{name} has no page.\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", name)
+        git("merge", "-q", "--no-edit", "Alpha")
+        self.assertFalse(index.exists(), "the fixture wrote the operator's index")
+        with patch.multiple(help_screen, **paths):
+            after = help_screen.text()
+        self.assertIn("\n- Alpha, at `/alpha`: é <b>.\n- Beta, at `/beta`: é <b>.\n\n## Item kinds", after)
+        self.assertIn(", Jobs, Alpha and Beta are the ", after)
+        self.assertIn(" Alpha has no page. Beta has no page. In Settings, ", after)
+        self.assertEqual(len(after.splitlines()), len(before.splitlines()) + 2)
+
+    def test_a_list_with_no_file_is_a_named_problem_not_a_shorter_help(self):
+        for name in ("PAGES", "PARTS"):
+            with self.subTest(name=name), patch.object(help_screen, name, Path(self.tmp.name) / "gone"), patch.dict(help_screen.LIVE, STUBS):
+                problems = help_screen.document(self.connection, now=NOW)["problems"]
+                self.assertEqual([one for one in problems if "gone" in one],
+                                 [f"help.md did not read: {Path(self.tmp.name) / 'gone'} has no entry for Help"])
+
+    def test_each_help_heading_on_a_page_document_gives_an_entry(self):
+        for page in sorted(help_screen.PAGES.glob("*.md")):
+            body = page.read_text(encoding="utf-8")
+            with self.subTest(page=page.name):
+                self.assertEqual(len(help_screen.ENTRY.findall(body)), len(re.findall(r"(?i)^#+ *in help\b", body, re.M)))
+        shown = help_screen.text()
+        self.assertNotIn("{pages}", shown)
+        self.assertNotIn("{parts}", shown)
 
 
 class TheRail(unittest.TestCase):
