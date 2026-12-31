@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import sd_lane
 import sd_lib
+import sd_review_material
 import sd_ship_body
 import sd_ship_squash
 from sd_ship_cli_base import (
@@ -119,8 +120,7 @@ class RenewalSteps(ShipState):
             raise Refusal(f"note #{decision} is {where}, not a decision note on sd:{self.args.item}; "
                           f"nothing is waived", code="waiver_refused")
         wanted = " ".join(str(row["criterion"]).split())
-        if not any(line.startswith("Waive:") and " ".join(line[len("Waive:"):].split()) == wanted
-                   for line in str(note["body"]).splitlines()):
+        if wanted not in sd_review_material.waived_by(note["body"]):
             raise Refusal(f"decision note #{decision} has no `Waive: {wanted}` line; write one with "
                           f"`sd task note {self.args.item} $'<ruling>\\nWaive: {wanted}' --kind decision`",
                           code="waiver_not_exact")

@@ -321,9 +321,9 @@ def _lines(path: pathlib.Path) -> int:
 
 
 #: The review lane's line cap; raise it only with its reason in the test below.
-REVIEW_LANE_CAP = 5600
-#: Main's lane size when the cap was last raised (sd:13240).
-LANE_MEASURED_AT_RAISE = 5475
+REVIEW_LANE_CAP = 5835
+#: Main's lane size when the cap was last raised (sd:16533).
+LANE_MEASURED_AT_RAISE = 5716
 
 
 def _lane_over_cap(total: int, names: list) -> str | None:
@@ -1332,6 +1332,10 @@ class LineBudgetTests(unittest.TestCase):
         # they had to add. The cap now keeps 125 lines of room over main;
         # a raise still names its reason here. Measured: 5475 at 1daf4d2c7
         # (2026-12-10), the lane listed in the message below.
+        # 5600 -> 5835 is sd:16533: main had grown to 5559, and the review
+        # now reads the acceptance criteria of the items a branch names
+        # (`sd_review_material.branch_criteria`, +150). The cap keeps the
+        # same 125 lines of room. Measured: 5716 (2026-12-30).
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertIsNone(_lane_over_cap(total, [p.name for p in lane]))

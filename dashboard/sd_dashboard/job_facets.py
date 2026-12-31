@@ -11,27 +11,20 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from sd_db.job_file import MANY, ONE, RUN, JobFile, commands
+from sd_db.job_file import ONE, JobFile, words
 
 IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 #: The programs that run an agent, and the words that make one run unattended.
 AGENTS = {"claude": ("-p", "--print"), "codex": ("exec", "e"), "gemini": ("-p", "--prompt"), "opencode": ("run",)}
-RUNS = {word for words in AGENTS.values() for word in words}
 SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
-STARTS = {*AGENTS, *SHELLS, "eval"}
-#: What may stand before a program: shell words, and programs that run the command they are given.
-LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
-#: Each program has the options whose value is the next word: the short ones' letters, then the long ones.
-WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "caffeinate": ("tw", ()), "command": ("", ()), "env": ("uCPa", ("--unset", "--chdir", "--argv0")), "exec": ("a", ()),
-    "nice": ("n", ("--adjustment",)), "nohup": ("", ()), "time": ("fo", ("--format", "--output")),
-    **dict.fromkeys(("gtimeout", "timeout"), ("ks", ("--kill-after", "--signal")))}
-#: xargs runs its words too; `_agent` judges it apart.
-_LEADERS = {**WRAPPERS, "xargs": ("EIJLPRSadns", ("--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var"))}
+#: Shell words and programs that run the command they are given; what such a command does is not read.
+RUNNERS = {"!", ".", "source", "eval", "exec", "command", "builtin", "coproc", "time", "trap", "xargs", "env", "nohup", "nice", "timeout", "gtimeout",
+           "caffeinate", "sudo", "doas", "setsid", "stdbuf", "gstdbuf", "flock", "ionice", "arch"}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
-_ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
-_OWN = re.compile(rf"(?:-(?![A-Za-z0-9]*S|-split)|[A-Za-z_]\w*=)[^{MANY}]*$|[\d.]+[smhd]?$")
+_ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
+#: Text whose quotes pair.
+_PAIRED = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^'"])*+""", re.S)
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 #: A time limit as the runner takes it: N, Ns, Nm or Nh, nine digits at most.
 _LIMIT = re.compile(r"0*([0-9]{1,9})([smh]?)")
@@ -48,8 +41,12 @@ def _facet(state: str, short: str, text: str, sub: str = "", sort: str | None = 
     return {"state": state, "short": short, "sub": sub, "text": text, "sort": "" if state == "unknown" else sort}
 
 
+def _unknown(why: object) -> dict:
+    return _facet("unknown", "not read", f"Not read: {why}.")
+
+
 def unread(why: str) -> dict:
-    return {name: _facet("unknown", "not read", f"Not read: {why}.") for name in IDS}
+    return {name: _unknown(why) for name in IDS}
 
 
 def _plural(n: int, noun: str) -> str:
@@ -72,14 +69,9 @@ def _refused(values: dict[str, str]) -> str:
     seconds, tools, given = _LIMIT.fullmatch(grace or "30"), _tools(rules), re.split(r"[\s,]+", rules)
     servers = [name for name in values.get("JOB_MCP_SERVERS", "").split() if "$" not in name + rules]
     lone = [name for name in servers if not any(rule == f"mcp__{name}" or rule.startswith(f"mcp__{name}__") for rule in given)]
-    torn = False
-    try:
-        commands(args)
-    except ValueError:
-        torn = True
     checks = (
         (not values.get("JOB_SCHEDULE"), "it sets no JOB_SCHEDULE"),
-        (rules and free and rules != "$JOB_ALLOWED_TOOLS" and free != "$JOB_UNRESTRICTED", "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED"),
+        (rules and free, "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED"),
         (tools is None, "JOB_ALLOWED_TOOLS has a parenthesis or a quote with no partner"),
         ("Skill" in (tools or ()), "JOB_ALLOWED_TOOLS names Skill, and a job with a tool list loads no skills"),
         (free not in ("", "1") and "$" not in free, "JOB_UNRESTRICTED may only be 1"),
@@ -87,57 +79,32 @@ def _refused(values: dict[str, str]) -> str:
          "CRON_JOBS_TIMEOUT_GRACE is not a whole number of seconds from 0 to 3600"),
         (limit and "$" not in limit and not _LIMIT.fullmatch(limit), "JOB_TIMEOUT is not N, Ns, Nm or Nh"),
         (not re.search(r"[$`]", args) and re.search(r"[;&|<>()#]", args), "JOB_CLAUDE_ARGS holds one of ; & | < > ( ) #"),
-        (not re.search(r"[$`]", args) and torn, "JOB_CLAUDE_ARGS has a quote with no partner"),
+        (not re.search(r"[$`]", args) and not _PAIRED.fullmatch(args), "JOB_CLAUDE_ARGS has a quote with no partner"),
         (values.get("JOB_PROMPT") and not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in servers), "JOB_MCP_SERVERS holds a name that is no server's"),
         (values.get("JOB_PROMPT") and lone, "JOB_MCP_SERVERS names a server that no mcp__ rule in JOB_ALLOWED_TOOLS allows"),
     )
     return next((why for bad, why in checks if bad), "")
 
 
-def _agent(words: list[str]) -> list[str] | None:
-    """The agent this simple command runs unattended, as its program's name and arguments; None where it runs none.
-    Unread where it may run one that the words do not show."""
-    while words and (words[0] in LEADS or _ASSIGNED.match(words[0])):
-        words = words[1:]
-    names = [word.rsplit("/", 1)[-1] for word in words]
-    if not words:
+def _agent(given: list[str]) -> list[str] | None:
+    """The agent this command runs unattended, as its program's name and arguments; None where it runs none. Unread where
+    it may run one that the words do not show."""
+    names = [word.rsplit("/", 1)[-1] for word in given]
+    if not names:
         return None
-    # A wrapper's own words are flags, numbers, and `NAME=` words; the first other word is its program or not known.
-    at = next((i for i, name in enumerate(names) if name not in WRAPPERS and not _OWN.match(words[i])), 0) if names[0] in WRAPPERS else 0
-    valued = at and re.fullmatch("-[^=]*", words[at - 1]) and words[at - 1] != "-i" and words[at + 1:]  # the word may be the flag's value
-    if at and (valued or MANY in words[at] or re.search(rf"^-|[\s{ONE}]", names[at])):
-        raise Unread("the command starts a program that the file does not name")
-    if names[at] in STARTS:
-        words, names = words[at:], names[at:]
-    program, given = names[0], words[1:]
-    if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in given):
-        # Which word is the script depends on the shell's flags, so a value in any word may be shell code that runs an agent.
-        if any(re.search(f"[{ONE}{MANY}]", word) or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
-            raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
+    program, given = names[0], given[1:]
+    if ONE in program or program in RUNNERS or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in given):
+        raise Unread("the command starts its program through another program or a variable")
+    if program not in AGENTS:
+        if any(name in AGENTS for name in names[1:]):
+            raise Unread("the command names an agent for another program")
         return None
-    if program in AGENTS:
-        starts = AGENTS[program]
-        if any(word.split("=", 1)[0] in starts or "-p" in starts and re.fullmatch(r"-[a-z]*p", word) for word in given):
-            return [program, *given]
-        if any(MANY in word for word in given):
-            raise Unread("the agent's arguments come from a value the file does not set")
-        return None
-    # Any other word after a wrapper may be a flag's value, so a later one that is hidden or starts a command may be the program.
-    hides = names if program in {*WRAPPERS, "xargs"} else names[:1]
-    if any(MANY in words[i] or name in STARTS and i and program not in STARTS for i, name in enumerate(hides)) or any(
-            any(word.split("=", 1)[0] in RUNS or re.fullmatch(r"-[a-z]*p", word) for word in words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
-        raise Unread("the command starts its agent through another program or a variable")
+    starts = AGENTS[program]
+    if any(word.split("=", 1)[0] in starts or "-p" in starts and re.fullmatch(r"-[a-z]*p", word) for word in given):
+        return [program, *given]
+    if any(word.startswith(ONE) for word in given):
+        raise Unread("the agent's arguments come from a value the file does not set")
     return None
-
-
-def agents(command: str) -> list[list[str]]:
-    """Each agent the shell `command` runs unattended."""
-    try:
-        return [agent for words in commands(command) if (agent := _agent(words))]
-    except Unread:
-        raise
-    except ValueError as failure:
-        raise Unread(f"the command may run an agent, but {failure}") from failure
 
 
 def _arguments(agent: list[str]) -> list[str]:
@@ -147,7 +114,7 @@ def _arguments(agent: list[str]) -> list[str]:
     given = agent[1:agent.index("--")] if "--" in agent else agent[1:]
     last = len(given) - 1
     # A quoted value is one word: a flag's value or the prompt, which follows -p or ends the command.
-    if any(MANY in word or word.startswith(ONE) and i < last and not (i and given[i - 1].startswith("-")) for i, word in enumerate(given)):
+    if any(word.startswith(ONE) and i < last and not (i and given[i - 1].startswith("-")) for i, word in enumerate(given)):
         raise Unread("the agent's arguments come from a value the file does not set")
     return given
 
@@ -163,7 +130,7 @@ def _flag(given: list[str], *names: str, many: bool = False) -> list[str]:
         rest = [value] if equals else given[i + 1:]
         end = next((j for j, one in enumerate(rest) if one.startswith("-")), len(rest)) if many and not equals else 1
         found = (found if many else []) + rest[:end]
-        if not rest[:end] or any(re.search(f"[${ONE}{MANY}]", one) for one in rest[:end]):
+        if not rest[:end] or any(re.search(f"[${ONE}]", one) for one in rest[:end]):
             raise Unread(f"the value of {name} is not in the file")
     return found
 
@@ -266,121 +233,72 @@ def _proof(prompt: bool, wanted: str) -> dict:
     return _facet("unknown", "not known", "Not known: the agent exits 0 whatever it concluded, and this page does not judge what the command does with the reply.")
 
 
-def _led(words: list[str]) -> list[str]:
-    """The words from the program on that shell words and wrappers lead to. A first word ONE or MANY says that the file does
-    not name the program: each word after it may be the program. A word that only holds one is a path or a setting."""
-    while words:
-        name = words[0].rsplit("/", 1)[-1]
-        if name not in _LEADERS and name not in LEADS and not _ASSIGNED.match(words[0]):
-            break
-        words = words[1:]
-        if name not in _LEADERS:
-            continue
-        short, long = _LEADERS[name]
-        while words and words[0].startswith("-") and words[0] != "--":
-            if name == "env" and re.match(rf"--s|-(?!-)[^{short}]*S", words[0]):
-                return [MANY, *words]
-            valued = words[0] in long or short and re.fullmatch(rf"-(?!-)[^{short}]*[{short}]", words[0])
-            words = words[2 if valued else 1:]
-        words = words[1:] if words[:1] == ["--"] else words
-        if words[:1] == [MANY]:  # options, a time limit or the program
-            break
-        words = words[1:] if name.endswith("timeout") else words  # its time limit
-    return words
+#: How each failed run speaks.
+EACH = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
 
 
-def _said(command: str) -> tuple[str, str]:
-    """The words the shell `command` prints or gives an agent, and those it runs or gives one: `cat notify.sh` does neither."""
-    says: list[str] = []
-    runs: list[str] = []
-    for words in map(_led, commands(command)):
-        program, line = words[0].rsplit("/", 1)[-1] if words else "", " ".join(words)
-        if program in ("eval", "trap") or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in words):
-            for inner in [" ".join(words[1:])] if program == "eval" else words[1:]:  # a signal's name runs nothing
-                said, ran = _said(inner)
-                says, runs = [*says, said], [*runs, ran]
-            continue
-        hidden = program in (ONE, MANY)
-        says += [line] if hidden or program in AGENTS or program in ("echo", "printf") else []
-        runs += [line] if hidden or program in AGENTS or program in SHELLS or program in (".", "source") else words[:1]
-    return "\n".join(says), "\n".join(runs)
-
-
-def _speaks(text: str, prompt: bool) -> dict:
-    """Each failed run speaks the same way; `sub` is what this job adds to that, where it prints the line or runs the tool."""
-    each = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
-    try:
-        says, runs = (text, text) if prompt else _said(text)
-    except ValueError:
-        return _facet("ok", "on failure", each + " What else the command says was not read.")
+def _speaks(given: list[str]) -> dict:
+    """`sub` is what this job adds to EACH, where its words print the line or run the tool; an agent's prompt does both."""
+    program, line = given[0].rsplit("/", 1)[-1] if given else "", " ".join(given)
+    says = line if program in AGENTS or program in ("echo", "printf") else ""
+    runs = line if program in AGENTS or program in SHELLS else program
     if re.search(r"(?<![\w./-])SD_REPORT_ATTENTION(?![\w/-]|\.\w)", says):
-        return _facet("ok", "on failure", each + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
+        return _facet("ok", "on failure", EACH + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
     if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", runs):
-        return _facet("ok", "on failure", each + " This job also names notify.sh, which can notify you.", "can notify")
-    if re.search(f"^[{ONE}{MANY}]( |$)", runs, re.M):  # a program the file does not name, and no word after it is the tool
-        return _facet("ok", "on failure", each + " What else the command says was not read.")
-    return _facet("ok", "on failure", each)
+        return _facet("ok", "on failure", EACH + " This job also names notify.sh, which can notify you.", "can notify")
+    return _facet("ok", "on failure", EACH)
 
 
-def _each(read, runs: list) -> dict:
-    """One facet over every agent the job runs: the one they share, else the first that is not stated."""
-    found = []
-    for run in runs:
-        try:
-            found.append(read(run))
-        except Unread as why:
-            found.append(_facet("unknown", "not read", f"Not read: {why}."))
-    if all(facet == found[0] for facet in found):
-        return found[0]
-    return next((facet for state in ("caution", "unknown", "gap") for facet in found if facet["state"] == state),
-                _facet("unknown", "not read", f"Not read: the command runs {len(found)} agents, and each states its own."))
+def _told(read) -> dict:
+    try:
+        return read()
+    except Unread as why:
+        return _unknown(why)
 
 
 def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     """Whether the job runs an agent (None where the file does not say it for sure), and its facets by id; `today` is the reader's local day, YYYY-MM-DD."""
-    prompt, command = job.values.get("JOB_PROMPT"), job.values.get("JOB_COMMAND")
-    # A variable set in some cases only holds its own name.
-    maybe = next((name for name in ("JOB_PROMPT", "JOB_COMMAND") if job.values.get(name) == f"${name}"), "")
-    if bool(prompt) == bool(command) and not maybe:
+    values, why = job.values, job.unread
+    prompt, command = values.get("JOB_PROMPT"), values.get("JOB_COMMAND", "")
+    if bool(prompt) == bool(command) and not why:
         return None, unread(f"the file sets {'both' if prompt else 'neither'} JOB_PROMPT {'and' if prompt else 'nor'} JOB_COMMAND, and the runner refuses it")
-    values, refused, result = job.values, _refused(job.values), job.headers.get("Done when")
-    text, unsure, runs = command or "", "", []
+    run, speaks = None, _facet("ok", "on failure", EACH + " What else the job says was not read.")
     try:
-        if agents(job.own):
-            raise Unread("the file itself may start an agent when the runner reads it, outside the job's limits")
-        if maybe:
-            raise Unread(f"the file sets {maybe} in some cases only, and a run decides which")
+        if why:
+            raise Unread(why)
         if prompt:
-            text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
-            runs = [["claude", *(word for words in commands(values.get("JOB_CLAUDE_ARGS", "")) for word in words)]]
-        elif RUN in text:  # the file runs a program to build the command; its output may name an agent, or it may be one
-            raise Unread("the command holds the output of a program, which only a run knows")
+            speaks = _speaks(["claude", *(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))])
+            run = ["claude", *words(values.get("JOB_CLAUDE_ARGS", "").replace("\n", " "))]
         else:
-            runs = agents(text)
-    except ValueError as why:
-        unsure = str(why)
-    if unsure:
-        scope = spend = proof = _facet("unknown", "not read", f"Not read: {unsure}.")
-    elif runs:
-        limits, model = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else ""
-        scope = _each(lambda run: limits(values, _arguments(run)), runs)
-        spend = _each(lambda run: _spend(model, _arguments(run)), runs)
-        if len(runs) > 1 and spend["state"] == "ok":  # one budget holds one agent, not the job
-            spend = {**spend, "short": f"{spend['short']} each", "text": f"{spend['text']} The job runs {len(runs)} agents, and each has that limit."}
-        proof = _proof(bool(prompt), values.get("JOB_RESULT_OK", ""))
+            given = words(command)
+            while given and _ASSIGNED.match(given[0]):
+                del given[0]
+            run = _agent(given)
+            speaks = _speaks(given)
+    except ValueError as failure:
+        scope = spend = proof = _unknown(failure)
     else:
-        scope = _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + _where(values))
-        spend = _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")
-        proof = _facet("ok", "exit code", "The command's exit code is the proof: any but 0 is a failed run.")
+        if run:
+            limits, model = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else ""
+            scope, spend = _told(lambda: limits(values, _arguments(run))), _told(lambda: _spend(model, _arguments(run)))
+            proof = _proof(bool(prompt), values.get("JOB_RESULT_OK", ""))
+        else:
+            scope = _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + _where(values))
+            spend = _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")
+            proof = _facet("ok", "exit code", "The command's exit code is the proof: any but 0 is a failed run.")
+    refused, result = "" if why else _refused(values), job.headers.get("Done when")
     if refused:
         scope = _facet("caution", "refused", f"The runner refuses this file, so the job does not run: {refused}.")
-    return True if prompt and not maybe or runs else None if unsure else False, {
+    found = {
         "owns": _facet("ok", "stated", job.about) if job.about else _facet("gap", "no owner text", "The file has no comment that says what the job owns."),
         "scope": scope,
         "result": _facet("ok", result, result) if result else _facet("gap", "unstated", "No “# Done when:” line: nothing says what a good run leaves behind."),
-        "speaks": _speaks(text, bool(prompt)),
+        "speaks": speaks,
         "term": _term(job.headers.get("Review by", ""), today),
-        "fails": _fails(values.get("JOB_TIMEOUT", "")),
+        "fails": _unknown(why) if why else _fails(values.get("JOB_TIMEOUT", "")),
         "spend": spend,
         "proof": proof,
     }
+    if why:  # what the lines above it do not state may stand below
+        found = {name: _unknown(why) if facet["state"] == "gap" else facet for name, facet in found.items()}
+    return True if run or prompt else None if spend["state"] == "unknown" else False, found
