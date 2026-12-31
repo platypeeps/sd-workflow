@@ -20,6 +20,7 @@ from unittest import mock
 
 from sd_db import (
     build,
+    build_base,
     build_claim,
     draft,
     operations,
@@ -6697,6 +6698,66 @@ class Hosts(Case):
         self.assertEqual([m["item"] for m in self.claim(hosts=HUB)["members"]], [hub])
         self.assertEqual([m["item"] for m in self.claim(hosts=WORK)["members"]], [satellite])
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [ready], "auto-pickup stayed on")
+
+    def aged(self, run, hours):
+        """`run` ended, `hours` ago."""
+        at = (datetime.fromisoformat(writes.now()) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        self.db.execute("UPDATE runner_run SET created_at = ?, outcome = 'done', released_at = ? WHERE id = ?", (at, at, run["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (at, run["id"]))
+        return at
+
+    def test_the_run_limit_holds_the_next_start_until_the_window_has_room(self):
+        """sd:16528: a loop of builds that each fail at once spent on, as every cap counts what runs at one time."""
+        old, recent = self.running(self.item()), self.satellite_run()
+        waits, ready = self.item(), self.item(repo=B)
+        self.aged(old, 23)
+        self.aged(recent, 1)
+        build.queue(self.db, [waits], who="operator")
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        self.assertEqual((build.limit_said(self.db), build.room(self.db, **IDLE)["why"]), ("", ""), "unset is no limit")
+        set_setting(self.db, "sd.run_limit", "2")
+        said = build.limit_said(self.db)
+        room_at = (datetime.fromisoformat(build.run(self.db, old["id"])["created_at"]) + timedelta(hours=24)).isoformat()
+        self.assertEqual(said, f"new builder runs wait: the limit of 2 in 24 hours on all machines (sd.run_limit) is "
+                               f"reached; the next start is not before {room_at}")
+        self.assertEqual(build.room(self.db, **IDLE)["why"], said)
+        self.assertIsNone(self.claim(hosts=HUB))
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
+        self.assertEqual(self.count("SELECT status FROM build WHERE item = ?", waits), "queued")
+        self.aged(old, 24)
+        self.assertEqual([m["item"] for m in self.claim(hosts=HUB)["members"]], [waits])
+        self.assertTrue(build.limit_said(self.db), "that start took the room")
+        set_setting(self.db, "sd.run_limit", None)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [ready])
+
+    def test_a_run_limit_that_does_not_read_starts_nothing(self):
+        """sd:16528: an unread limit is unknown, never none."""
+        build.queue(self.db, [self.item()], who="operator")
+        for value in ("0", "many", "", "٣"):
+            with self.subTest(value=value):
+                record_state(self.db, "setting", key="sd.run_limit", body={"value": value})
+                self.assertIn("sd.run_limit does not read", build.limit_said(self.db))
+                self.assertIsNone(self.claim())
+        record_state(self.db, "setting", key="sd.run_limit", body={"value": 3})
+        self.assertIn("sd.run_limit does not read", build.limit_said(self.db))
+        self.assertIsNone(self.claim())
+
+    def test_the_run_limit_counts_no_run_that_starts_no_builder(self):
+        """sd:16528: a retry past the merge only checks and cleans up."""
+        run = self.running(self.item())
+        set_setting(self.db, "sd.run_limit", "1")
+        self.assertTrue(build.limit_said(self.db))
+        self.db.execute("UPDATE runner_run SET start_step = 'cleaning', step = 'cleaning' WHERE id = ?", (run["id"],))
+        self.assertEqual(build.limit_said(self.db), "")
+
+    def test_a_satellite_at_the_run_limit_refuses_no_press_and_is_not_stuck(self):
+        """sd:16528: its beats name the limit for hours; read as a stuck dispatcher, the hub blocked its queued rows."""
+        self.running(self.item())
+        set_setting(self.db, "sd.run_limit", "1")
+        for _ in range(build.STUCK_TICKS):
+            record_state(self.db, "heartbeat", key="build-dispatch@work", body={"why": build.limit_said(self.db)})
+        self.assertIsNone(build.dispatcher_refusal(self.db, "work"))
+        self.assertIsNone(build_base.dispatcher_stuck(self.db, "work"))
 
     def test_the_stop_wins_over_a_moved_value_and_a_stale_resume_writes_nothing(self):
         """sd:16451: a stop pressed on an old page still stops; a second stop keeps who stopped first; a repository's

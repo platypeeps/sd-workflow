@@ -15,7 +15,13 @@ from sd_db import build, draft, recovery
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.testing.family import patch_family
-from sd_db.writes import create_item, record_state, transition, upsert_repo
+from sd_db.writes import (
+    create_item,
+    record_state,
+    set_setting,
+    transition,
+    upsert_repo,
+)
 
 from .test_build import Kill, Probe, later
 
@@ -197,6 +203,16 @@ class Claim(Case):
         self.assertIsNone(self.claim())
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
         self.assertEqual(self.claim()["build"], held)
+
+    def test_the_run_limit_counts_a_draft_and_holds_the_next(self):
+        """sd:16528: a draft is a paid run too."""
+        set_setting(self.db, "sd.run_limit", "1")
+        self.queued()
+        run = self.claim(available=build.room(self.db, load=1.0, load_cap=40.0, interactive=[]))
+        self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = created_at WHERE id = ?", (run["id"],))
+        _, held = self.queued()
+        self.assertIsNone(self.claim(available=build.room(self.db, load=1.0, load_cap=40.0, interactive=[])))
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", held), "queued")
 
     def test_a_moved_item_ends_its_draft_cancelled(self):
         moved, build = self.queued()

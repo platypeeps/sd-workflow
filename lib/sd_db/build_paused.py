@@ -1,4 +1,5 @@
-"""Build pause verbs: one repository's pause, and the emergency stop of every repository (sd:16451).
+"""Build pause verbs: one repository's pause, the emergency stop of every repository (sd:16451), and the run limit
+(sd:16528).
 
 Part of `build`, split by verb (pack sd:11310); it imports `build_base` only, and `draft` and `teammate` late.
 """
@@ -6,8 +7,10 @@ Part of `build`, split by verb (pack sd:11310); it imports `build_base` only, an
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Collection
+from datetime import datetime, timedelta
 from typing import Any
 
 from . import paths, reads
@@ -17,6 +20,7 @@ from .build_base import (
     EVERY,
     LANE_STEPS,
     PAUSED,
+    RUN_LIMITED,
     SCOPE,
     STOPPABLE,
     BuildRefused,
@@ -106,6 +110,51 @@ def stop_said(connection, *, now: bool = False) -> str | None:
             "`sd builds pickup resume --reason TEXT`, starts them again")
 
 
+#: The shared setting that caps the builder runs of every machine in any 24 hours, off while unset (sd:16528).
+RUN_LIMIT = "sd.run_limit"
+
+
+def _runs_of_day(connection) -> tuple[int, list] | None:
+    """`sd.run_limit` and the runs it counts, oldest first, or None while it is unset (sd:16528); 0 for a value that
+    does not read, so nothing starts. It counts each build, draft and teammate run of the last 24 hours, on every
+    host, but one that began past the merge, as that starts no builder. A run is `waiting` while no supervisor took it
+    up, and then counts whatever its age."""
+    from . import teammate  # noqa: PLC0415 -- it imports `build`
+    try:
+        value = read_settings(connection, [RUN_LIMIT]).get(RUN_LIMIT)
+    except SdDbError:
+        value = ""
+    if value is None:
+        return None
+    since = (datetime.fromisoformat(clock()) - timedelta(hours=24)).isoformat(timespec="seconds")
+    lane = ", ".join("?" for _ in LANE_STEPS)
+    rows = connection.execute(
+        "SELECT id, created_at, waiting FROM (SELECT runner_run.id, runner_run.created_at, runner_run.rowid AS place, "
+        "runner_run.outcome IS NULL AND runner_run.released_at IS NULL AND runner_run.supervisor_pid IS NULL "
+        f"AND build.scope != ? AND COALESCE(runner_run.step, '') NOT IN ({lane}) AS waiting "
+        "FROM runner_run JOIN build ON build.id = runner_run.build "
+        f"WHERE build.scope IN (?, ?, ?) AND runner_run.start_step NOT IN ({lane})) "
+        "WHERE waiting OR created_at > ? ORDER BY created_at, place",
+        (teammate.SCOPE, *LANE_STEPS, SCOPE, DRAFT, teammate.SCOPE, *LANE_STEPS, since)).fetchall()
+    return int(value) if re.fullmatch("[1-9][0-9]{0,3}", value) else 0, rows
+
+
+def limit_said(connection) -> str:
+    """Why no builder run may start under `sd.run_limit` (sd:16528), or "": the claims read it through `room`, and a
+    teammate start itself. A retry passes neither, so `hold_unstarted` holds it."""
+    found = _runs_of_day(connection)
+    if found is None or len(found[1]) < found[0]:
+        return ""
+    limit, rows = found
+    if not limit:
+        return f"{RUN_LIMITED}{RUN_LIMIT} does not read; set it to a number from 1 to 9999, or unset it"
+    # A held retry starts next, and its own `created_at` moves: the started runs say when, while they fill the limit.
+    started = [row for row in rows if not row["waiting"]]
+    room_at = datetime.fromisoformat((started if len(started) >= limit else rows)[-limit]["created_at"]) + timedelta(hours=24)
+    return (f"{RUN_LIMITED}the limit of {limit} in 24 hours on all machines ({RUN_LIMIT}) is reached; "
+            f"the next start is not before {room_at.isoformat(timespec='seconds')}")
+
+
 def _end_running(connection, by: str) -> None:
     """Mark each open build and draft run of every host for its supervisor's next beat to end (sd:16550), or the
     reap where none beats. One past `STOPPABLE` goes on, as the lane may hold its branch, and one the operator
@@ -120,22 +169,32 @@ def _end_running(connection, by: str) -> None:
 def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
     """While every build is stopped, the open runs of `hosts` no supervisor started, which the tick does not spawn:
     a loss's retry, or a claim from just before the stop. None at a step past the merge, which starts no builder.
+    With `sd.run_limit` set, those the limit has no room for, the newest first to wait (sd:16528).
 
     Each is beaten, or the reap would read the wait as a lost supervisor and block the bundle on its second loss.
     One with a cancel is not, so the reap ends it. A stop that ends what runs is applied again here: a run may
-    have left the lane's door, or been claimed, since the press (sd:16550)."""
+    have left the lane's door, or been claimed, since the press (sd:16550).
+
+    Under a limit a held run's `created_at` moves too, as the limit counts a run from its start."""
     from . import draft  # noqa: PLC0415 -- it imports `build`
-    if stop_said(connection) is None:
+    if stop_said(connection) is None and _runs_of_day(connection) is None:
         return set()
     with transaction(connection):
         if now := paused_repos(connection)["paused"].get(EVERY, {}).get("now"):
             _end_running(connection, str(now))
         held = [row for row in [*open_runs(connection, hosts), *draft.open_runs(connection, hosts)]
                 if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] not in LANE_STEPS]
+        found = _runs_of_day(connection)
+        if stop_said(connection) is None:
+            limit, rows = found or (0, [])
+            waiting = [row["id"] for row in rows if row["waiting"]]
+            over = waiting[max(0, limit - (len(rows) - len(waiting))):]
+            held = [row for row in held if row["id"] in over]
         stamp = clock()
-        connection.executemany("UPDATE runner_run SET heartbeat_at = ?, updated_at = ? WHERE id = ? "
+        connection.executemany("UPDATE runner_run SET heartbeat_at = ?, updated_at = ?, "
+                               "created_at = COALESCE(?, created_at) WHERE id = ? "
                                "AND supervisor_pid IS NULL AND outcome IS NULL AND cancel_requested IS NULL",
-                               [(stamp, stamp, row["id"]) for row in held])
+                               [(stamp, stamp, stamp if found else None, row["id"]) for row in held])
         return {row["id"] for row in held}
 
 

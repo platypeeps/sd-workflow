@@ -505,18 +505,20 @@ def panel(connection, *, now: str) -> dict:
 def _pickup(connection, now: str) -> dict:
     """Auto-pickup's state for the panel's control (pack sd:6097): `on`, `value` (the text read, which the
     write is bound to), or `error` when unread. `stop`, while every build is stopped (sd:16451): who, when, why and
-    `running`, what still runs (`build.stop_of`)."""
+    `running`, what still runs (`build.stop_of`). `limit` is why
+    `sd.run_limit` holds new builder runs, or "" (sd:16528)."""
     try:
         state = build.pickup_state(connection, now=now)
         held = build.paused_repos(connection)
+        limit = build.limit_said(connection)
         lifted = build.lifted_pauses(connection)  # who lifted a pause, and why (sd:13732)
     except (SdDbError, sqlite3.Error) as failure:
-        return {"on": None, "value": None, "paused": {}, "paused_value": None, "stop": None, "lifted": [],
+        return {"on": None, "value": None, "paused": {}, "paused_value": None, "stop": None, "limit": "", "lifted": [],
                 "error": str(failure)}
     stop = build.stop_of(connection, held["paused"])
     return {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
             "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"],
-            "stop": stop, "lifted": lifted, "error": ""}
+            "stop": stop, "limit": limit, "lifted": lifted, "error": ""}
 
 
 def pickup(payload: dict):

@@ -128,6 +128,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 
 - Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
 - The cap counts the runs that hold a builder. A run at a lane step (enqueued, checking or cleaning) holds no slot: `sd builds list` shows it as `landing`, not `running` (sd:13980).
+- Run limit (`sd.run_limit`, off until you set it): at most that many builder runs start in any 24 hours, on all machines together (sd:16528). Builds, their retries, drafts and teammate runs count, from their start; a Fix session does not. At the limit a queued build or a retry waits and starts by itself, auto-pickup queues nothing, a new teammate run is refused, and what runs finishes. The Queue names the limit and when the next start may come. `sd config unset sd.run_limit` lifts it.
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See Machines, under This machine.

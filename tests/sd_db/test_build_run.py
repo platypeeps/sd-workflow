@@ -10890,6 +10890,44 @@ class Tick(Case):
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
         self.assertEqual((self.tick(probe=gone)["spawned"], self.spawned), ([reaped["retry"]], [reaped["retry"]]))
 
+    def test_the_run_limit_holds_a_lost_builds_retry_until_the_window_has_room(self):
+        """sd:16528: the retry a loss opens passes no claim, so it needs the hold of the stop. Held, it is no second
+        loss, it goes before a queued build, and it counts from its start, or the next runs came a hold too early."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        build.queue(self.db, [other], who="operator")
+        self.spawned.clear()
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old, now = "2020-01-01T00:00:00+00:00", datetime.fromisoformat(writes.now())
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", ((now - timedelta(hours=1)).isoformat(), first))
+        for _ in range(3):  # each tick after a wait the reap would read as a lost supervisor
+            self.db.execute("UPDATE runner_run SET created_at = ?, heartbeat_at = ? WHERE id = ?", (old, old, reaped["retry"]))
+            self.db.commit()
+            again = self.tick(probe=gone)
+            self.assertEqual((again["reaped"], again["claimed"], self.spawned), ([], [], []))
+            self.assertIn("new builder runs wait: the limit of 1 in 24 hours", again["why"])
+            said = build.limit_said(self.db)  # the Queue's read: the held retry goes first, once the lost run ages out
+            self.assertTrue(said.endswith(f"not before {(now + timedelta(hours=23)).isoformat()}"), said)
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (old, first))
+        self.db.commit()
+        self.assertEqual((self.tick(probe=gone)["claimed"], self.spawned), ([], [reaped["retry"]]))
+        self.assertGreater(build.run(self.db, reaped["retry"])["created_at"], old)
+
+    def test_a_run_limit_lowered_below_what_runs_ends_nothing(self):
+        """sd:16528: running builders finish; only the next start waits."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start=build.Probe.started(os.getpid()))
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        self.assertEqual(self.tick()["reaped"], [])
+        run = build.run(self.db, first)
+        self.assertEqual((run["outcome"], run["cancel_requested"], run["released_at"]), (None, None, None))
+
     def test_a_stop_now_reaches_a_run_the_press_could_not_see(self):
         """sd:16550: a run claimed as the stop was pressed is marked at the next tick; one no supervisor took up is
         reaped, queued again and started by Resume, with no loss."""
