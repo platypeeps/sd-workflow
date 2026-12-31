@@ -469,11 +469,18 @@ def from_receipts(database: pathlib.Path | None, gated: Worktree, identity: dict
 
 
 def record_gate_pass(database: pathlib.Path, gated: Worktree, identity: dict[str, Any], reading: dict[str, Any]) -> None:
-    """Record a pass at the head it ran on, unless the binding moved."""
+    """Record a pass at the head it ran on, unless the binding moved.
+
+    A hub that moved to another schema during the run refuses the rows the binding reads (sd:16630). With the
+    inputs unmoved the binding from before stands then: the write below meets the same refusal, so the pass is
+    only handed over (`hand_over`), and the prepare that takes it compares every field with its own binding.
+    """
     import sd_gate_run  # noqa: PLC0415 -- it imports this module
 
-    after = gate_binding(gated.tree, gated.head, sd_gate_run.gate_inputs(gated.root, gated.head, gated.content, gated.own),
-                         gated.base, gated.environment, gated.fork)
+    inputs = sd_gate_run.gate_inputs(gated.root, gated.head, gated.content, gated.own)
+    after = gate_binding(gated.tree, gated.head, inputs, gated.base, gated.environment, gated.fork)
+    if after is None and inputs == identity["inputs"] and build_refusal(database):
+        after = identity
     key = receipt_key(gated.root, gated.head, gated.content)
     record_unless_moved(database, key, identity, after, reading, gated.head)
 
@@ -512,8 +519,8 @@ def _connect(database: pathlib.Path | None, *, write: bool, check_build: bool = 
 def build_refusal(database: pathlib.Path) -> str | None:
     """The hub's refusal of this process's `sd_db` build on a strict read of `database`, or None.
 
-    As `sd_lane_process.build_refused`, for the database a gate names: `sd gate check` asks before any work
-    (`sd_main_gate.build_first`). Only a build fault is one: any other fault the gate's own reads and
+    `sd gate check` asks before any work (`sd_main_gate.build_first`), and `record_gate_pass` when the binding
+    after a run does not read. Only a build fault is one: any other fault the gate's own reads and
     writes meet as they did, so a hub that is down still leaves a gate that ran.
     """
     import sd_ship_workflow  # noqa: PLC0415 -- the fault names; read without importing sd_db

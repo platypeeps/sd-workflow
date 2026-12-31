@@ -57,24 +57,6 @@ from sd_lane_train import (
 )
 
 
-def build_refused() -> str | None:
-    """The hub's refusal of this process's `sd_db` build (`sd_ship_workflow.BUILD_FAULTS`), or None.
-
-    Any other answer, a hub that is down among them, is None: only a build
-    fault is one no wait in this process can pass.
-    """
-    if sd_lib.import_sd_db().module is None:
-        return None
-    from sd_db.database import connect, default_path  # noqa: PLC0415
-    try:
-        # A read that asks for the build check: only that one meets the hub's refusal (sd:13608).
-        connect(default_path(), write=False, check_build=True).close()
-    except Exception as error:  # noqa: BLE001 -- only a build fault stops the child
-        if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
-            return f"{type(error).__name__}: {error}"[:400]
-    return None
-
-
 def ship_process(argv: list[str], log: pathlib.Path, timeout: int, *, stoppable: bool = False) -> dict[str, Any]:
     """Run `sd-ship` with `--json`; its whole output goes to `log`, its answer comes back.
 
@@ -82,25 +64,18 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int, *, stoppable:
     ends its review, `sd-check` and test shards too, which held the gate slot
     when only `sd-ship` was killed (sd:3480).
 
-    Every `HUB_PROBE_SECONDS` a thread asks whether the hub still takes this
-    build (sd:12064). A hub migrated mid-gate lost a 43 min gate's result at
-    its write, twice, while `follow` waited behind the lane. On a refusal the
-    group ends at once and the answer is `hub_unavailable`: the entry goes
-    back, the run stops, and follow runs. The gate's pass could not stand
-    anyway: its receipt binds the pack files follow replaces.
+    A hub that moved to another build does not end it (sd:16630): a stop at
+    each pack merge restarted a gate longer than the gap between two merges
+    from zero. `sd-ship` meets the refusal at its next write, where it hands
+    its gate pass to the prepare after the follow (sd:11885). The cost is a
+    follow that waits until the gate ends.
 
-    A `stoppable` child also ends when the operator stops everything now
-    (sd:16550), with `BUILDS_STOPPED`; a merge is not, as half a merge is worse.
+    A `stoppable` child ends when the operator stops everything now, asked
+    every `HUB_PROBE_SECONDS` (sd:16550), with `BUILDS_STOPPED`; a merge is
+    not, as half a merge is worse.
     """
     log.parent.mkdir(parents=True, exist_ok=True)
-
-    def why_ended() -> tuple[str, str] | None:
-        if why := build_refused():
-            return sd_ship_workflow.HUB_UNAVAILABLE, f"the hub refuses this build mid-run; sd-ship stopped: {why}"
-        why = stopped_now() if stoppable else None
-        return (BUILDS_STOPPED, why) if why else None
-
-    with probed_group(why_ended) as (started, stopped):
+    with probed_group(lambda: stopped_now() if stoppable else None) as (started, stopped):
         try:
             done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
                                     env={**os.environ, LANE_CHILD: "1"}, timeout=timeout, started=started)
@@ -108,12 +83,11 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int, *, stoppable:
         except sd_lib.GroupTimeout as error:
             out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
     if stopped:
-        code, why = stopped[0]
+        why = stopped[0]
         log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
                        encoding="utf-8")
         return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
-            code, "runtime", "Resume on the Queue page, then run the lane again." if code == BUILDS_STOPPED else
-            "Run repo-sync follow, then the lane again.", state="retryable_failure")}
+            BUILDS_STOPPED, "runtime", "Resume on the Queue page, then run the lane again.", state="retryable_failure")}
     log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}", encoding="utf-8")
     try:
         answer = json.loads(out)
