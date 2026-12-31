@@ -75,7 +75,7 @@ from sd_db.writes import add_note, create_item, record_state, resolve_note, upse
 from .. import git_template
 from . import support
 from .test_build import Probe as GoneProbe
-from .test_build import held_status
+from .test_build import held_status, later
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
@@ -4967,7 +4967,8 @@ class Supervise(Case):
         def delta(_git, _work, base, _head, env=None):
             return {} if base == "b" * 40 else {"early.py": {5}, "whole.bin": set()}
         with patch_family(build_run, "changed_lines", side_effect=delta), \
-                patch_family(build_run, "_read", return_value="f" * 40):  # the fork reads
+                patch_family(build_run, "_read", return_value="f" * 40), \
+                mock.patch.object(supervisor, "matched", return_value=set()):  # the fork reads
             self.assertEqual(supervisor.branch_delta("b" * 40, "a" * 40),
                              {"early.py": {5}, "whole.bin": set()}, "the branch's own lines are not in the delta")
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": [early]}, self.PRIOR, "a" * 40)
@@ -5018,6 +5019,98 @@ class Supervise(Case):
             merged = commit(clash="theirs\n")
             self.assertEqual(supervisor.branch_delta(since, merged),
                              {"shared.txt": {5}, "undone.txt": {1}, "clash.txt": {1}})
+
+    def edits(self):
+        """A scratch repository on `topic` off an empty `origin/main`: `commit` of `name=text` files, `code` for
+        a file of two functions, and `main` to commit there and merge it, settling `resolved` in a conflict."""
+        repo, run = self.scratch_repo()
+
+        def commit(*gone, **files):
+            for name, text in files.items():
+                (repo / f"{name}.py").write_text(text)
+            for name in gone:
+                run("rm", "-q", f"{name}.py")
+            run("add", "-A")
+            run("commit", "-q", "--allow-empty", "-m", "change")
+            return run("rev-parse", "HEAD")
+
+        def code(name, text, end="pass"):
+            return f"def {name}():\n    {text}\n\n\ndef {name}_end():\n    {end}\n"
+
+        def main(*gone, resolved=None, **files):
+            run("checkout", "-q", "--detach", "origin/main")
+            commit(*gone, **files)
+            run("update-ref", "refs/remotes/origin/main", "HEAD")
+            run("checkout", "-q", "topic")
+            if resolved is None:
+                run("merge", "-q", "--no-edit", "origin/main")
+                return run("rev-parse", "HEAD")
+            with self.assertRaises(subprocess.CalledProcessError):
+                run("merge", "-q", "--no-edit", "origin/main")
+            return commit(*resolved[0], **resolved[1])
+
+        commit()
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("checkout", "-q", "-b", "topic")
+        return repo, commit, code, main
+
+    def test_a_fix_main_also_made_stays_the_branch_s(self):
+        """sd:16566: a merged main that holds the fix's own edit leaves no diff on either side of the delta, so
+        a blocker in the file the builder wrote was filed as a follow-up: with the same bytes, with another
+        edit of main's beside it, or with a later edit of the branch's that it dropped for main's (review of
+        build/sd-5320). A file only main wrote, or one whose edit the branch dropped or undid (as main left
+        it, or made that edit after), still is filed."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, commit, code, main = self.edits()
+        names = ("beside", "both", "dropped", "gone", "undone", "later")
+        main(**{name: code(name, "pass") for name in names}, own=code("own", "return 1"))
+        since = commit(own=code("own", "return 2"), early=code("early", "pass"))
+        commit(**{name: code(name, "raise") for name in ("beside", "both", "dropped", "undone", "later")},
+               fixed=code("fixed", "pass"))
+        commit(undone=code("undone", "pass"), later=code("later", "pass"), both=code("both", "raise", "return 1"))
+        commit("gone", own=code("own", "return 3"))
+        theirs = {"dropped": code("dropped", "assert 1"), "both": code("both", "raise", "assert 1")}
+        # dropped.py and both.py conflict, and gone.py, which the branch deleted: each settled as main has it.
+        head = main(early=code("early", "pass"), fixed=code("fixed", "pass"), beside=code("beside", "raise", "assert 1"),
+                    theirs=code("theirs", "pass"), gone=code("gone", "assert 1"), later=code("later", "raise"),
+                    **theirs, resolved=((), theirs))
+        rows = [{"path": f"{name}.py", "line": 2, "summary": "wrong value"}
+                for name in ("early", "fixed", "beside", "both", "dropped", "theirs", "undone", "later", "gone")]
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
+            self.assertEqual(supervisor.branch_delta(since, head),
+                             {"own.py": {2}, "early.py": set(), "fixed.py": set(), "beside.py": set(), "both.py": set()})
+            kept = supervisor.file_new_findings({"status": "blocking", "blockers": rows},
+                                                {**self.PRIOR, "subject": {"head": since}}, head)
+        self.assertEqual(kept["blockers"], rows[:4], "a blocker in a file the builder wrote was filed")
+        self.assertEqual(len(follow_ups(self.db)), 5, "a blocker on main's own code was not filed")
+
+    def test_an_edit_undone_past_a_merge_of_main_is_main_s_when_main_makes_it(self):
+        """Review of build/sd-5320: an edit lives on only where each later state of the branch holds it. One the
+        branch undid after a merge of main, and main then made, is main's; one main made too stays the
+        branch's through a second merge. An edit in a file main deleted counts, and so does every edit git
+        cannot take back out: a merge that does not read proves no drop."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, commit, code, main = self.edits()
+        main(**{name: code(name, "pass") for name in ("kept", "undone", "lost")})
+        commit(kept=code("kept", "raise"), undone=code("undone", "raise"))
+        first = main(kept=code("kept", "raise"))
+        commit(undone=code("undone", "pass"))
+        second = main(undone=code("undone", "raise"))
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
+            self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set()})
+            read = build_run._read
+
+            def refused(argv, **kwargs):
+                if any(part.startswith("--merge-base=") for part in argv):
+                    raise build_run.Unread("git merge-tree failed: exit 129")
+                return read(argv, **kwargs)
+            with patch_family(build_run, "_read", refused):
+                self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set(), "undone.py": set()})
+            commit(lost=code("lost", "raise"))
+            third = main("lost", resolved=(("lost",), {}))  # lost.py: main's delete against the branch's edit
+            self.assertEqual(supervisor.branch_delta(second, third), {"kept.py": set(), "lost.py": set()})
 
     def test_a_short_prior_report_defers_nothing(self):
         """Class pass, sd:9769: deferral trusts the last round's findings; a round short of a reader proves none."""
@@ -10955,6 +11048,90 @@ class Tick(Case):
         self.assertEqual((held["item"], held["started"]), (item, False))
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
         self.assertEqual((self.tick(probe=gone)["spawned"], self.spawned), ([reaped["retry"]], [reaped["retry"]]))
+
+    def test_the_run_limit_holds_a_lost_builds_retry_until_the_window_has_room(self):
+        """sd:16528: the retry a loss opens passes no claim, so it needs the hold of the stop. Held, it is no second
+        loss, it goes before a queued build, and it counts from its start, or the next runs came a hold too early."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        build.queue(self.db, [other], who="operator")
+        self.spawned.clear()
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old, now = "2020-01-01T00:00:00+00:00", datetime.fromisoformat(writes.now())
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", ((now - timedelta(hours=1)).isoformat(), first))
+        for _ in range(3):  # each tick after a wait the reap would read as a lost supervisor
+            self.db.execute("UPDATE runner_run SET created_at = ?, heartbeat_at = ? WHERE id = ?", (old, old, reaped["retry"]))
+            self.db.commit()
+            again = self.tick(probe=gone)
+            self.assertEqual((again["reaped"], again["claimed"], self.spawned), ([], [], []))
+            self.assertIn("new builder runs wait: the limit of 1 in 24 hours", again["why"])
+            said = build.limit_said(self.db)  # the Queue's read: the held retry goes first, once the lost run ages out
+            self.assertTrue(said.endswith(f"not before {(now + timedelta(hours=23)).isoformat()}"), said)
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id IN (?, ?)", (old, first, reaped["retry"]))
+        self.db.commit()
+        self.assertEqual((self.tick(probe=gone)["claimed"], self.spawned), ([], [reaped["retry"]]))
+        self.assertGreater(build.run(self.db, reaped["retry"])["created_at"], old, "it counts from its start, not its last wait")
+
+    def test_a_retry_cancelled_before_it_starts_takes_no_room_under_the_run_limit(self):
+        """sd:16528 review: it started no builder, yet it counted for 24 hours: spawned to end itself, or reaped."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old = "2020-01-01T00:00:00+00:00"
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (old, first))
+        self.db.execute("UPDATE runner_run SET cancel_requested = 'cancelled by operator' WHERE id = ?", (reaped["retry"],))
+        self.db.commit()
+        self.assertEqual(build.limit_said(self.db), "")
+        self.spawned.clear()
+        self.assertEqual((self.tick(probe=gone)["reaped"], self.spawned), ([], []))
+        self.db.execute("UPDATE runner_run SET heartbeat_at = ? WHERE id = ?", (old, reaped["retry"]))
+        self.db.commit()
+        self.assertEqual([row["outcome"] for row in self.tick(probe=gone)["reaped"]], ["cancelled"])
+        self.assertEqual(build.limit_said(self.db), "")
+        build.queue(self.db, [other], who="operator")
+        self.assertEqual(self.tick(probe=gone)["claimed"], self.spawned)
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_launch_that_fails_under_the_run_limit_is_a_loss_and_frees_its_room(self):
+        """sd:16528 review: the stamp that counts a run from its start kept one no supervisor took up young for
+        ever, so the reap read no loss, each tick spawned it again, and it held its room in the limit."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        start = build.clock()
+        [first] = self.tick(probe=gone)["claimed"]
+        self.assertTrue(build.limit_said(self.db), "a start on its way counts")
+        with patch_family(build, "clock", return_value=later(start, build.STALE_SECONDS - 60)):
+            self.assertEqual(self.tick(probe=gone)["reaped"], [], "a launch may take a tick or two")
+        lost = []
+        for count in (1, 2, 3):  # the claim, its retry, and that one's: a loss at each step is retried once
+            with patch_family(build, "clock", return_value=later(start, count * (build.STALE_SECONDS + 60))):
+                lost += self.tick(probe=gone)["reaped"]
+            self.assertEqual(bool(build.limit_said(self.db)), bool(lost[-1]["retry"]), "only its retry takes its room")
+        self.assertEqual([row["run"] for row in lost], [first, lost[0]["retry"], lost[1]["retry"]])
+        self.assertIsNone(lost[2]["retry"])
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?", (item,)).fetchone()[0], "blocked")
+        self.assertEqual(build.limit_said(self.db), "", "a builder that never started holds no room")
+
+    def test_a_run_limit_lowered_below_what_runs_ends_nothing(self):
+        """sd:16528: running builders finish; only the next start waits."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start=build.Probe.started(os.getpid()))
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        self.assertEqual(self.tick()["reaped"], [])
+        run = build.run(self.db, first)
+        self.assertEqual((run["outcome"], run["cancel_requested"], run["released_at"]), (None, None, None))
 
     def test_a_stop_now_reaches_a_run_the_press_could_not_see(self):
         """sd:16550: a run claimed as the stop was pressed is marked at the next tick; one no supervisor took up is

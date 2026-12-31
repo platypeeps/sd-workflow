@@ -1472,6 +1472,27 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(parked["notes"][-1]["body"], f"Parked by {getpass.getuser()}: stale")
         self.assertIn("--reason", self.call("task", "edit", "--help").stdout)
 
+    def test_a_followup_set_ready_says_no_build_takes_it(self):
+        """sd:16606: a ready followup of a repository built never, and nothing said so."""
+        root = self._checkout("widget")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, home=self.home)
+
+        def ready(kind, *place, code=0):
+            state = json.loads(self.call("task", "add", "--priority", "3", "Fix it", "--kind", kind, *place,
+                                         "--json").stdout)
+            item = state["item"]["id"]
+            return item, self.call("task", "status", item, "ready", "--json", code=code)
+
+        item, moved = ready("followup", "--belongs-to", root)
+        self.assertEqual(json.loads(moved.stdout)["item"]["status"], "ready")
+        self.assertEqual(moved.stderr, "sd: advisory: no build takes a followup; if a builder can do it: "
+                                       f"sd task edit {item} --kind task\n")
+        self.assertNotIn("no build takes", self.call("task", "status", item, "planning").stderr)
+        self.assertNotIn("no build takes", ready("task", "--belongs-to", root)[1].stderr)
+        self.assertNotIn("no build takes", ready("followup", "--no-repo")[1].stderr)
+        self.assertNotIn("no build takes", ready("idea", code=1)[1].stderr)
+
     def test_edit_moves_a_followup_and_changes_its_details(self):
         """sd:809. `edit_item` edits a followup's title, body, priority, due
         date and repository, as it does a task's. Before sd:809 it refused

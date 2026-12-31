@@ -34,6 +34,7 @@ from sd_db.writes import (
     create_build,
     create_item,
     record_state,
+    set_setting,
     transition,
     upsert_repo,
 )
@@ -435,6 +436,17 @@ class Ownership(Case):
             self.start([item])
         teammate.beat(self.db, open_item)
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        self.start([item])
+
+    def test_the_run_limit_counts_a_teammate_run_and_refuses_the_next(self):
+        """sd:16528: a lead's builder is a builder run too; one that runs beats on."""
+        open_item, item = self.item(), self.item(repo=B)
+        set_setting(self.db, "sd.run_limit", "1")
+        self.start([open_item])
+        with self.assertRaisesRegex(teammate.TeammateRefused, "new builder runs wait: the limit of 1 in 24 hours"):
+            self.start([item])
+        teammate.beat(self.db, open_item)
+        set_setting(self.db, "sd.run_limit", None)
         self.start([item])
 
     def test_auto_pickup_and_the_build_press_skip_a_teammates_item(self):

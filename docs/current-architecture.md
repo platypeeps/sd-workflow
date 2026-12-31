@@ -231,6 +231,7 @@ Workers:
   A repository's later items wait, and the next bundle takes them.
   An urgent item (`sd task edit N --urgent`) does not wait: it builds beside that bundle, alone or with the queued items of its own area, under the machine cap only.
   Priority orders claims and lists only; it grants no second branch.
+  `sd.run_limit`, unset by default, also caps the builder runs all machines start in any 24 hours; see [Settings](configuration.md).
   A bundle in the lane frees its repository's slot: the lane stays serial, so the next bundle builds while it lands.
   An item that names a file that bundle changes, or shares a member's area, waits in the queue for that merge, with one note.
 - Split a parked bundle by Retry, then build fresh. A Retry naming two or more of its items, the lead among them,

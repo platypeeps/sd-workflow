@@ -1022,6 +1022,27 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("every stalled, suggested and advisory item, then builds", route)
         self.assertIn("every stalled, suggested or advisory item", triage.splitlines()[3])
 
+    def test_a_followup_is_a_persons_step_with_a_date_or_a_wait(self):
+        """sd:16606: work a builder could do sat as ready followups no build takes, and 42 of 87 open ones had
+        no date. Filing names the kind; each followup names who, and a due date or a wait."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        threads = reference("sd-next", "open-threads.md")
+        shared = (ROOT / "skills/_shared/references/decide-ask-record.md").read_text(encoding="utf-8")
+        self.assertIn("sd store items --open --kind followup --belongs-to <repo>", collect)
+        for name, text in (("open-threads", threads), ("decide-ask-record", shared)):
+            with self.subTest(reference=name):
+                self.assertIn("(code, docs, tests) as `--kind task`", text)
+                self.assertIn("only for a step a person or a session does", text)
+        for name, text in (("triage", decide), ("open-threads", threads)):
+            with self.subTest(reference=name):
+                self.assertIn("says who does the step, and has a due date or a waits-on item", text)
+                self.assertIn("one a builder can do becomes a task (`sd task edit N --kind task`)", text)
+                self.assertIn("one with neither a date nor a wait gets one or is closed", text)
+        # A ready followup turned task is auto-pickup's at once, before its holds are read.
+        self.assertIn("First set a ready one to planning", decide)
+
     def test_triage_promotes_only_build_ready_suggestions(self):
         """sd:11159: a suggested item goes ready only when a build can finish it unattended."""
         triage = reference("sd-next", "triage.md")
