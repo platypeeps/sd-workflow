@@ -4967,7 +4967,8 @@ class Supervise(Case):
         def delta(_git, _work, base, _head, env=None):
             return {} if base == "b" * 40 else {"early.py": {5}, "whole.bin": set()}
         with patch_family(build_run, "changed_lines", side_effect=delta), \
-                patch_family(build_run, "_read", return_value="f" * 40):  # the fork reads
+                patch_family(build_run, "_read", return_value="f" * 40), \
+                mock.patch.object(supervisor, "matched", return_value=set()):  # the fork reads
             self.assertEqual(supervisor.branch_delta("b" * 40, "a" * 40),
                              {"early.py": {5}, "whole.bin": set()}, "the branch's own lines are not in the delta")
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": [early]}, self.PRIOR, "a" * 40)
@@ -5018,6 +5019,98 @@ class Supervise(Case):
             merged = commit(clash="theirs\n")
             self.assertEqual(supervisor.branch_delta(since, merged),
                              {"shared.txt": {5}, "undone.txt": {1}, "clash.txt": {1}})
+
+    def edits(self):
+        """A scratch repository on `topic` off an empty `origin/main`: `commit` of `name=text` files, `code` for
+        a file of two functions, and `main` to commit there and merge it, settling `resolved` in a conflict."""
+        repo, run = self.scratch_repo()
+
+        def commit(*gone, **files):
+            for name, text in files.items():
+                (repo / f"{name}.py").write_text(text)
+            for name in gone:
+                run("rm", "-q", f"{name}.py")
+            run("add", "-A")
+            run("commit", "-q", "--allow-empty", "-m", "change")
+            return run("rev-parse", "HEAD")
+
+        def code(name, text, end="pass"):
+            return f"def {name}():\n    {text}\n\n\ndef {name}_end():\n    {end}\n"
+
+        def main(*gone, resolved=None, **files):
+            run("checkout", "-q", "--detach", "origin/main")
+            commit(*gone, **files)
+            run("update-ref", "refs/remotes/origin/main", "HEAD")
+            run("checkout", "-q", "topic")
+            if resolved is None:
+                run("merge", "-q", "--no-edit", "origin/main")
+                return run("rev-parse", "HEAD")
+            with self.assertRaises(subprocess.CalledProcessError):
+                run("merge", "-q", "--no-edit", "origin/main")
+            return commit(*resolved[0], **resolved[1])
+
+        commit()
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("checkout", "-q", "-b", "topic")
+        return repo, commit, code, main
+
+    def test_a_fix_main_also_made_stays_the_branch_s(self):
+        """sd:16566: a merged main that holds the fix's own edit leaves no diff on either side of the delta, so
+        a blocker in the file the builder wrote was filed as a follow-up: with the same bytes, with another
+        edit of main's beside it, or with a later edit of the branch's that it dropped for main's (review of
+        build/sd-5320). A file only main wrote, or one whose edit the branch dropped or undid (as main left
+        it, or made that edit after), still is filed."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, commit, code, main = self.edits()
+        names = ("beside", "both", "dropped", "gone", "undone", "later")
+        main(**{name: code(name, "pass") for name in names}, own=code("own", "return 1"))
+        since = commit(own=code("own", "return 2"), early=code("early", "pass"))
+        commit(**{name: code(name, "raise") for name in ("beside", "both", "dropped", "undone", "later")},
+               fixed=code("fixed", "pass"))
+        commit(undone=code("undone", "pass"), later=code("later", "pass"), both=code("both", "raise", "return 1"))
+        commit("gone", own=code("own", "return 3"))
+        theirs = {"dropped": code("dropped", "assert 1"), "both": code("both", "raise", "assert 1")}
+        # dropped.py and both.py conflict, and gone.py, which the branch deleted: each settled as main has it.
+        head = main(early=code("early", "pass"), fixed=code("fixed", "pass"), beside=code("beside", "raise", "assert 1"),
+                    theirs=code("theirs", "pass"), gone=code("gone", "assert 1"), later=code("later", "raise"),
+                    **theirs, resolved=((), theirs))
+        rows = [{"path": f"{name}.py", "line": 2, "summary": "wrong value"}
+                for name in ("early", "fixed", "beside", "both", "dropped", "theirs", "undone", "later", "gone")]
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
+            self.assertEqual(supervisor.branch_delta(since, head),
+                             {"own.py": {2}, "early.py": set(), "fixed.py": set(), "beside.py": set(), "both.py": set()})
+            kept = supervisor.file_new_findings({"status": "blocking", "blockers": rows},
+                                                {**self.PRIOR, "subject": {"head": since}}, head)
+        self.assertEqual(kept["blockers"], rows[:4], "a blocker in a file the builder wrote was filed")
+        self.assertEqual(len(follow_ups(self.db)), 5, "a blocker on main's own code was not filed")
+
+    def test_an_edit_undone_past_a_merge_of_main_is_main_s_when_main_makes_it(self):
+        """Review of build/sd-5320: an edit lives on only where each later state of the branch holds it. One the
+        branch undid after a merge of main, and main then made, is main's; one main made too stays the
+        branch's through a second merge. An edit in a file main deleted counts, and so does every edit git
+        cannot take back out: a merge that does not read proves no drop."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, commit, code, main = self.edits()
+        main(**{name: code(name, "pass") for name in ("kept", "undone", "lost")})
+        commit(kept=code("kept", "raise"), undone=code("undone", "raise"))
+        first = main(kept=code("kept", "raise"))
+        commit(undone=code("undone", "pass"))
+        second = main(undone=code("undone", "raise"))
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
+            self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set()})
+            read = build_run._read
+
+            def refused(argv, **kwargs):
+                if any(part.startswith("--merge-base=") for part in argv):
+                    raise build_run.Unread("git merge-tree failed: exit 129")
+                return read(argv, **kwargs)
+            with patch_family(build_run, "_read", refused):
+                self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set(), "undone.py": set()})
+            commit(lost=code("lost", "raise"))
+            third = main("lost", resolved=(("lost",), {}))  # lost.py: main's delete against the branch's edit
+            self.assertEqual(supervisor.branch_delta(second, third), {"kept.py": set(), "lost.py": set()})
 
     def test_a_short_prior_report_defers_nothing(self):
         """Class pass, sd:9769: deferral trusts the last round's findings; a round short of a reader proves none."""
