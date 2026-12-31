@@ -66,10 +66,11 @@ class FixSteps:
         # Once per child that blocked: a fault after this write re-walks the held review, which is the same review.
         child = (self.last or {}).get("pid")
         self.once(f"round:{child}", self.count_round)
-        # The record the brief's checklist counts (sd:9770).
-        self.once(f"blockers:{child}", lambda: add_note(
-            self.db, self.lead, "comment",
-            (build.ROUND_BLOCKERS + self.summary(blockers, limit=None))[:build.FINDING_MAX]))
+        return self.fix_round()
+
+    def fix_round(self) -> str | dict:
+        """What follows a counted round: its fix, or the blocked end. A run stopped after the count, before its
+        fix ran, asks it again at Resume (sd:16563)."""
         # Past the item's cap over all its runs, no fix round of any kind: the lead rules what the review did not
         # file (`file_past_cap`, pack sd:13825).
         counted = self.item_rounds()
@@ -313,13 +314,19 @@ class FixSteps:
         return self._archived_round
 
     def resume_fix(self) -> str | dict:
-        """The interrupted fix again, with its own brief: a fix or the ruling round (`blocked_round`)."""
-        rounds = self.fresh()["review_round"] or 0
-        return self.fix(RULING, rounds=rounds) if rounds and self.ruling_round() else self.fix()
+        """The interrupted fix again, with its own brief: a fix or the ruling round (`fix_round`)."""
+        return self.fix_round() if self.fresh()["review_round"] else self.fix()
 
     def count_round(self) -> None:
-        if not build.write(self.db, self.ident, review_round=(self.fresh()["review_round"] or 0) + 1):
-            raise Lost
+        """The round's count, its step and its note at once: a stop or a loss after a count left at `reviewing`
+        reviewed the unfixed head again and charged a second round (sd:16563)."""
+        with transaction(self.db):
+            if not build.write(self.db, self.ident, step="fixing",
+                               review_round=(self.fresh()["review_round"] or 0) + 1):
+                raise Lost
+            # The record the brief's checklist counts (sd:9770).
+            add_note(self.db, self.lead, "comment",
+                     (build.ROUND_BLOCKERS + self.summary(self.blockers, limit=None))[:build.FINDING_MAX])
 
     def fix_role(self) -> str:
         """What this round's fix child starts as: a round's count moves only between two fixes."""
