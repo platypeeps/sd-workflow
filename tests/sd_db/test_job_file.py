@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
+import time
 import unittest
 
 from sd_db import job_file
@@ -60,137 +58,58 @@ class TheJobFile(unittest.TestCase):
         self.assertEqual(job_file.read('A="one \\\ntwo"\\\nthree\n').values, {"A": "one twothree"})
 
     def test_a_variable_the_file_sets_above_is_filled_in_as_bash_does(self):
-        job = job_file.read("A=one\nB=\"$A ${A}x $AB \\$A $LATER\"\nC='$A'\nD=$A/two\nLATER=x\nA+=\" more\"\n")
-        self.assertEqual(job.values, {"A": "one more", "B": "one onex $AB $A $LATER", "C": "$A", "D": "one/two", "LATER": "x"})
+        job = job_file.read("A=one\nB=\"$A ${A}x $AB \\$A $LATER\"\nC='$A'\nD=$A/two\nLATER=x\nE=${B:-$A}\n")
+        self.assertEqual(job.values, {"A": "one", "B": "one onex $AB $A $LATER", "C": "$A", "D": "one/two", "LATER": "x", "E": "${B:-$A}"})
 
-    def test_a_command_splits_into_the_words_of_each_simple_command(self):
-        one, many = job_file.ONE, job_file.MANY
-        for text, want in {
-            "a 'b c' \"d;e\" f\\ g '' ';'; h|i && j\nk": [["a", "b c", "d;e", "f g", "", ";"], ["h"], ["i"], ["j"], ["k"]],
-            "a 5 >x 6>y 7 2>&1 <<<z &>w b#c # d; e": [["a", "5", "7", "b#c"]],
-            'a "$B" $C "$@" \\$D \'$E\' "${F:-g}h" $((1 + 2))': [["a", one, many, many, "$D", "$E", one + "h", many]],
-            'a "$(b "c ) d" | e)" f; (g; h) >i': [["b", "c ) d"], ["e"], ["a", one, "f"], ["g"], ["h"]],
-            """a "b$" "c$ d" "$'e'" f$ $""": [["a", "b$", "c$ d", "$'e'", "f$", "$"]],
-            'a $(($(b c) + (2 * D))) "$((1))"': [["b", "c"], ["a", many, one]], "a $((b c) | (d e))": [["b", "c"], ["d", "e"], ["a", many]],
-            'a ${B:+"$B"} "${B:-"c }"}"': [["a", many, one]],
-            "a \\\nb": [["a", "b"]], "": [], " \n": [],
-            "case x in y|z) a ;; esac; b": [["case", "x", "in", "y"], ["z"], ["a"], ["esac"], ["b"]],
-            "if a; then case $B in\ny) c \"$(case d in e) f;; esac)\" ;;\nesac; fi": [["if", "a"], ["then", "case", many, "in"], ["y"], ["case", "d", "in", "e"], ["f"], ["esac"], ["c", one], ["esac"], ["fi"]],
-        }.items():
-            with self.subTest(text=text):
-                self.assertEqual(job_file.commands(text), want)
+    def test_other_shell_in_the_file_leaves_no_setting_told(self):
+        """sd:16539: each of these may set JOB_TIMEOUT, or not, and its end takes a shell to find."""
+        for line in ("OUT=$(date)", 'OUT="$(date)"', "OUT=`date`", 'OUT="`date`"', "N=$((1 + 2))", "N=$[1 + 2]", 'OUT="${X:-$(date)}"', 'OUT="${JOB_TIMEOUT:=5m}"', "JOB_TIMEOUT=5m; B=1", "true; JOB_TIMEOUT=5m",
+                     "JOB_TIMEOUT=5m;", "case x in\ny) JOB_TIMEOUT=5m ;;\nesac", "case x in\ny)\nJOB_TIMEOUT=5m\n;;\nesac", "if x; then\nJOB_TIMEOUT=5m\nfi", "false &&\nJOB_TIMEOUT=5m", "f() {\nJOB_TIMEOUT=5m\n}",
+                     "(\nJOB_TIMEOUT=5m\n)", "JOB_TIMEOUT=5m true", "JOB_TIMEOUT+=5", "A=(b c)", "A=$'b'", "export A={b,c}", ". ./more.sh", "set -u", "unset -f A", 'unset "A"', "unset A#c", "i\\\nf x; then",
+                     "cat <<EOF >x\nJOB_TIMEOUT=5m\nEOF", "JOB_PROMPT=$(cat <<EOF\nJOB_TIMEOUT=5m\nEOF\n)", 'A="never closed', "A='never closed", "A=b\r"):
+            for text in (f"# Mine.\nJOB_TIMEOUT=1m\n{line}\n", f"# Mine.\nJOB_TIMEOUT=1m\n{line}\nJOB_COMMAND=true\n"):
+                with self.subTest(text=text):
+                    job = job_file.read(text)
+                    self.assertEqual((job.about, job.values, job.unread), ("Mine.", {}, "line 3 of its file is more than a comment or a plain setting"))
 
-    def test_a_command_whose_words_cannot_be_told_is_no_answer(self):
-        for text, why in {"a 'b": "quote", 'a "b': "quote", "a `b`": "backtick", "a <<E\nb\nE": "heredoc", "a <(b)": "redirection", "a >": "redirection", "a $(b": "parenthesis", "a) b": "parenthesis", "case x in y) a;; esac)": "parenthesis", "case x in y) a `b`;; esac": "backtick",
-                          "a $'b'": r"a \$ form", 'a "${b:-"$(c)"}"': r"a \$ form", "a $((`b` + 1))": "backtick", "a $((b": "parenthesis", "(" * 5000: "too deep"}.items():
-            with self.subTest(text=text[:20]), self.assertRaisesRegex(ValueError, why):
-                job_file.commands(text)
+    def test_a_comment_below_other_shell_may_be_its_text(self):
+        """A header above it stands, unless the text below holds one that may replace it."""
+        text = "# Mine.\n# Done when: a\n# Review by: 2027-01-01\ncat <<EOF\n# Review by: 2030-01-01\n# Not mine.\nEOF\n"
+        job = job_file.read(text)
+        self.assertEqual((job.about, job.headers), ("Mine.", {"Done when": "a"}))
 
-    def test_a_file_with_a_heredoc_is_no_answer(self):
-        """Its text is no setting and no header, and quotes in it do not pair."""
-        for start in ("JOB_PROMPT=$(cat <<EOF", 'JOB_PROMPT="$(cat <<EOF', 'JOB_PROMPT="$(cat "$HOME/a" <<-EOF',
-                      "JOB_PROMPT=`cat <<EOF", 'JOB_PROMPT="`cat <<EOF', "cat <<'EOF' >x"):
-            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "heredoc"):
-                job_file.read(f"# Mine.\n{start}\n# Review by: 2030-01-01\nJOB_MODEL=X\nsay \"hi\"\nEOF\n")
-
-    def test_two_less_than_signs_in_a_text_are_no_heredoc(self):
-        job = job_file.read('# a << b\nA="b << c"\nB=\'d <<E\'\nread -r C <<<x\nD="$(e)"\n')
-        self.assertEqual(job.values, {"A": "b << c", "B": "d <<E", "D": job_file.RUN})
-
-    def test_the_words_inside_a_substitution_are_no_settings(self):
-        """Quotes pair anew in each `$( )`, and its output is known only to a run."""
-        inner = "\nJOB_MODEL=X\n# Review by: 2030-01-01\nend"
-        for value in (f"""\"$(printf '%s' "say:{inner}")\"""", f"""$(printf '%s' "say:{inner}")""", f"""\"a $(b "$(c "d{inner}")" (e)) f\"""", f"`b '{inner}'`", f"\"`b '{inner}'`\""):
-            with self.subTest(value=value):
-                job = job_file.read(f"A={value}\nB=1\n")
-                self.assertEqual((sorted(job.values), job.headers, "X" in job.values["A"], job.values["B"]), (["A", "B"], {}, False, "1"))
-        self.assertEqual(job_file.read("""A="x $(y "z") w"\nB=$((1 + 2))s\n""").values, {"A": f"x {job_file.RUN} w", "B": f"{job_file.RUN}s"})
-        for text in ("A=$(b", "A=`b", 'A="$(b "c)"\n', "A=(b c)\n", "A=" + "$(" * 9 + ")" * 9):
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told|never closed"):
-                job_file.read(text)
-
-    def test_a_comment_in_a_substitution_does_not_end_it(self):
-        """bash skips the comment, so its parenthesis is no end and the words after it are no settings."""
-        for text in ("OUT=$(echo ok # 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true\n",
-                     "echo $(echo ok # it's 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true\n",
-                     "OUT=$(# 1)\nJOB_TIMEOUT=0; (echo a#b # 2)\n) )\nJOB_COMMAND=true\n",
-                     "$(echo true)JOB_TIMEOUT=0\nJOB_COMMAND=true\n"):
-            with self.subTest(text=text):
-                self.assertEqual({k: v for k, v in job_file.read(text).values.items() if k != "OUT"}, {"JOB_COMMAND": "true"})
-        for text in ("echo $(a\nJOB_TIMEOUT=0\n", "echo $(a # b)\nJOB_TIMEOUT=0\n", "echo `a\nJOB_TIMEOUT=0\n"):
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told"):
-                job_file.read(text)
-
-    def test_a_substitution_with_no_end_is_refused_at_once(self):
-        """Each `$( )` after it matched in two ways, so 22 of them took 4 seconds and each more one doubled that."""
-        code = "import sys; from sd_db import job_file\ntry: job_file.read(sys.argv[1])\nexcept ValueError: print('refused')"
-        for text in ("A=$(b\n" + "x $(c d)\n" * 60, 'A="$(b ' + "$(c $(d)) " * 60):
-            with self.subTest(text=text[:9]):
-                ran = subprocess.run([sys.executable, "-c", code, text], capture_output=True, text=True, timeout=20, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-                self.assertEqual(ran.stdout, "refused\n", ran.stderr)
-
-    def test_a_value_set_where_it_may_not_run_is_not_known(self):
-        """Its value is its own name, as for a variable the file does not set; the lines outside keep theirs."""
-        for text in ("if false; then A=1; fi\n", "if false; then\nA=1\nfi\n", "false && A=1\n", "false &&\nA=1\n", "for x in; do\nif x; then :; fi\nA=1\ndone\n",
-                     "case x in\ny)\nA=1\n;;\nesac\n", "f() {\nA=1\n}\n", "(\nA=1\n)\n", "A=1 true\n", "echo A=1\n", "echo \\\nA=1\n", "while false; do\nA=1; done\n", "false && # b\nA=1\n"):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=0\n{text}").values, {"A": "$A"})
-        kept = job_file.read("if a; then b; fi\nA=1 # c\nfor x in y; do { z; }; done\nB=2; C=3\n").values
-        self.assertEqual((kept["A"], kept["B"]), ("1", "2"))
-
-    def test_a_setting_after_a_semicolon_is_the_files_own(self):
-        for text in ("B=1; A=1\n", "B='x;y'; A=1; C=3 # c\n", "B=1 ; export A=1\n", "set -u; A=1\n", "false && B=1; A=1\n", "false &&\nB=1; A=1\n", "if x; then B=1; fi; A=1\n", "\\\nA=1\n"):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "1")
-        for text in ("true; false && A=1\n", "echo ';' A=1\n", "echo \\; A=1\n", "B=1; if x; then A=1; fi\n", "B=1; A=1 true\n", "true |&\nA=1\n", "true |\nexport A=1\n", "false || # c\n\nA=1\n"):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "$A")
-
-    def test_a_subshell_on_one_line_ends_there(self):
-        """Its `)` closes it, so the settings after it are the file's own; the `)` of a case pattern closes nothing."""
-        for text in ("( true )\n", "(cd /x && b)\n", "(b;)\n", "((n++))\n", "f () { b; }\n", "x=1; (b) && c\n", "case x in (y) b ;; esac\n", "(case x in y) b ;; esac)\n", 'echo "$(b)" | (c "d")\n'):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=0\n{text}A=1\n").values["A"], "1")
-        for text in ("case x in\ny) A=1 ;;\nesac\n", "if x; then (b); A=1; fi\n", "( f() { b; }\nA=1\n)\n", "( (b)\nA=1\n)\n", "(\ncase x in\ny) b ;;\nesac\nA=1\n)\n", "(A=1)\n", "( A=1 )\n"):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "$A")
+    def test_shell_signs_inside_a_string_are_its_text(self):
+        job = job_file.read("""A="b; c << d | (e) & \\$(f) \\`g\\`"\nB='$(h); `i`' # j; k $(l)\nC="^ok$"\n""")
+        self.assertEqual((job.values, job.unread), ({"A": "b; c << d | (e) & $(f) `g`", "B": "$(h); `i`", "C": "^ok$"}, ""))
 
     def test_a_setting_the_file_unsets_is_not_set(self):
-        for text in ("unset A\n", "unset A", "unset -v B A # c\n", "true; unset A; C=1\n", "if x; then b; fi\nunset A\n", "unset A\n# c\n", "A=2\nunset A\nC='d'\n", "unset B \\\n  A\n"):
+        for text in ("unset A\n", "unset A", "unset B A # c\n", "unset B \\\n  A\n", "export A\nunset A\n"):
             with self.subTest(text=text):
-                self.assertNotIn("A", job_file.read(f"A=1\n{text}").values)
-        self.assertEqual(job_file.read("A=1\nB=$A\nunset A\nA+=2\n").values, {"A": "2", "B": "1"})
-        for text in ("if x; then unset A; fi\n", "x && unset A\n", "unset A && x\n", "(unset A)\n", "f() {\nunset A\n}\n"):
+                self.assertEqual(job_file.read(f"A=1\n{text}"), job_file.JobFile("", {}, {}))
+        self.assertEqual(job_file.read("A=1\nB=$A\nunset A\nC=$A\nexport B\n").values, {"B": "1", "C": "$A"})
+
+    def test_one_plain_command_splits_into_its_words(self):
+        one = job_file.ONE
+        for text, want in {
+            "a 'b c' \"d;e\" f\\ g '' ';' h#i\n": ["a", "b c", "d;e", "f g", "", ";", "h#i"],
+            """a "$B" "${F:-$G/g}h" \\$D '$E' "b$" f$ $ "\\`" \\\n  "$@" """: ["a", one, one + "h", "$D", "$E", "b$", "f$", "$", "`", one],
+            "": [], " \n": [],
+        }.items():
             with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=1\n{text}").values, {"A": "$A"})
-        for text in ("unset AB\n", "unset -f A\n", "echo 'unset A'\n", "# unset A\n", "x-unset A\n", "if x; then unset B; fi\n"):
-            with self.subTest(text=text):
-                self.assertEqual(job_file.read(f"A=1\n{text}").values, {"A": "1"})
-        for text in ('unset "A"\n', "unset B 'A'\n", "unset $NAMES\n", "unset A[1]\n", "unset A#c\n", "unset A#c d\n", "unset B A#\n", "unset -v A#c; B=1\n"):
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the names of an unset on line 2 are not told"):
-                job_file.read(f"A=1\n{text}")
+                self.assertEqual(job_file.words(text), want)
 
-    def test_a_case_inside_a_substitution_is_refused(self):
-        """The `)` of its pattern looks like the substitution's end, so its settings would count as the file's."""
-        for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n",
-                     *(f"B=$({lead} case x in x)\nA=0;; esac{end})\n" for lead, end in (("{", "; }"), ("!", ""), ("time", ""), ("if", "; then :; fi"))),
-                     "B=$(case x\nin x)\nA=0;; esac)\n", "B=\"${C:-$({ case x in x)\nA=0;; esac; })}\"\n", "B=$(ca\\\nse x in x)\nA=0;; esac)\n"):
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the end of a substitution on line 1 is not told"):
-                job_file.read(text)
-        self.assertEqual(job_file.read('A="$(date), in case x is in y"\n').values, {"A": "$_, in case x is in y"})
+    def test_any_other_command_is_no_answer(self):
+        for text in ("a; b", "a;", "a\nb", "a && b", "a || b", "a | b", "a &", "(a)", "{ a; }", "a >b", "a 2>&1", "a <<E\nb\nE", "a `b`", 'a "`b`"', "a $(b)", 'a "$(b)"', "a $((1 + 2))", "a # b",
+                     "case x in y) a ;; esac", "a 'b", 'a "b', "a $'b'", "a $B", "a x$B", "a ${B}", "a $@"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "more than one plain command|a variable outside quotes"):
+                job_file.words(text)
 
-    def test_a_word_split_over_two_lines_is_refused(self):
-        """Bash joins `i\\` and `f` into the word that opens a branch, so A may not be set."""
-        with self.assertRaisesRegex(ValueError, "a word on line 2 is split over two lines"):
-            job_file.read("A=0\ni\\\nf false; then\nA=1\nfi\n")
-        self.assertEqual(job_file.read("A=x\\\ny\necho a \\\n  b\n").values, {"A": "xy"})
-
-    def test_what_sourcing_the_file_runs_is_told(self):
-        self.assertEqual(job_file.read("# a\nA='x y' # b\nJOB_PROMPT='x y'\nB=\"$(date)\"\nset -u; C=\\$\\(\n").own, "\nA='x y' \nJOB_PROMPT=x\n" 'B="$(date)"\nset -u; C=\\$\\(\n')
-
-    def test_an_open_quote_is_no_answer(self):
-        with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
-            job_file.read('# Review by: 2027-01-01\nJOB_PROMPT="never ends\n# Done when: x\n')
+    def test_a_long_file_that_does_not_match_is_refused_at_once(self):
+        for text in ("A=" + "b" * 60000 + ";", 'A="' + "$b" * 30000, "A=" + "'b'" * 20000 + "(", "unset" + " a" * 30000 + ";", "A=" + "${b}" * 15000 + "`"):
+            with self.subTest(text=text[:9]):
+                start = time.monotonic()
+                self.assertTrue(job_file.read(text).unread)
+                self.assertLess(time.monotonic() - start, 5)
 
 
 if __name__ == "__main__":
