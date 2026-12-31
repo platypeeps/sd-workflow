@@ -1,6 +1,6 @@
 # Mail
 
-Mail is a plugin's page: its code and its own document are in the plugin's repository.
+Mail is a plugin with no page: its code and its own document are in the plugin's repository.
 
 ## In Help (180)
 
