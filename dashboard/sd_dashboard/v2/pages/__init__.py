@@ -139,7 +139,7 @@ class Area:
 @dataclass(frozen=True)
 class Page:
     """One v2 page. `routes[0]` is the address the rail opens. A plugin's part with no page of its own (sd:16358) names no
-    route and no `html`, and holds writes and their `commands` alone: it is in `PARTS`, never in `PAGES`."""
+    route and no `html`, and holds API routes, their `commands`, settings and `messages` alone: it is in `PARTS`, never in `PAGES`."""
 
     section: str
     routes: tuple[str, ...]
@@ -176,6 +176,16 @@ class Page:
     #: The page's kind on Activity and Today's Timeline (sd:16126): `events(read)` returns `{key, time, title, state}` rows,
     #: `state` ok, caution or warning, each with `detail` and `url` where it has them (`activity_screen.contributed`).
     events: Callable | None = None
+    #: What the plugin feeds Messages (sd:15850): `messages(read)` returns `watchers`, groups as `sd_db.messages.read` answers
+    #: them, and where it has them `problems`, `list`, `mentions` and `digest`. Mark read posts `{watcher, to}` to its
+    #: write at `/api/<prefix>/read`.
+    messages: Callable | None = None
+
+    @property
+    def prefix(self) -> str:
+        """A plugin page's or part's prefix, from an address the loader holds under it."""
+        where = self.routes[0] if self.routes else (self.api[0].path or self.api[0].example).removeprefix("/api")
+        return where.split("/")[1]
 
 
 def attention(states, what: dict[str, str]) -> dict:

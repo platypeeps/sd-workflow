@@ -347,9 +347,10 @@ class BuildSteps:
         """The run's end when a check of a design its items name asks the operator (sd:16453), else None.
 
         A read-only agent reads each written design once, before its first build. Its questions send the items back to
-        ready, where they hold every fresh build (`build.bundle_asked`), and each answer reaches the next brief
-        (`build.carried_rulings`). That build starts on a new branch, so a branch that holds work is never checked:
-        its commits or edits would stay behind. A design no file holds yet has nothing to read."""
+        ready, where they hold every fresh build of an item that names the design (`build.design_asked`), and each
+        answer reaches the next brief (`build.carried_rulings`). That build starts on a new branch, so a branch that
+        holds work is never checked: its commits or edits would stay behind. A design no file holds yet has nothing
+        to read."""
         named = [(item, folder) for item in [self.lead, *self.others] for folder in sorted(build.designs(self.db, item))
                  if (self.work / folder / "design.md").is_file()]
         if (not named or not self.ancestor("HEAD", self.default_base())
@@ -359,8 +360,10 @@ class BuildSteps:
             if not self.design_checked(folder) and (ended := self.check_design(item, folder)):
                 return ended
         # Read from the notes, not kept from the check: a run lost after it wrote them waits as well.
-        waits = build.bundle_asked(self.db, self.lead)
-        return self.finish("done", f"{build.NEEDS_ANSWER}sd:{self.lead} {waits}", empty=[]) if waits else None
+        # Another item's build may have checked the design, so its question may sit there (sd:16479).
+        waits = next((f"sd:{item} {why}" for item in [self.lead, *self.others]
+                      if (why := build.bundle_asked(self.db, item) or build.design_asked(self.db, item))), "")
+        return self.finish("done", f"{build.NEEDS_ANSWER}{waits}", empty=[]) if waits else None
 
     def design_checked(self, folder: str) -> bool:
         """Whether a note on an item of this repository records the check of the design in `folder`."""
@@ -687,7 +690,10 @@ class BuildSteps:
         findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
         reversal still cancels its ruling. So does one that follows a build which ended waiting on a question
         (`build.NEEDS_ANSWER`): it left no commit, so what the operator sent it is still to do (review of
-        build/sd-5283). Through each such Build in turn; None for any other build.
+        build/sd-5283). So does one that follows a fresh build the claim refused before it ran, whatever for
+        (sd:16479). A closed bundle's finding was sent to it whole, so only a build that holds each item of that press
+        steps back over a build of it (`build.press_items`, review of build/sd-5289).
+        Through each such Build in turn; None for any other build.
         Beside it, the lead build of each held bundle the walk passed: the bundles whose questions it carries."""
         since, seen, bundles = None, set(), set()
         while ident not in seen:
@@ -703,9 +709,13 @@ class BuildSteps:
                 was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
                                       (item, split["build"], split["build"])).fetchone()
             else:
-                was = self.db.execute("SELECT id, status, result FROM build WHERE item = ? AND id < ? AND scope = ? "
-                                      "ORDER BY id DESC LIMIT 1", (item, ident, build.SCOPE)).fetchone()
-                if was is None or was["status"] != "cancelled" or build.NEEDS_ANSWER not in (was["result"] or ""):
+                was = self.db.execute("SELECT id, status, result, run_count, parent FROM build WHERE item = ? "
+                                      "AND id < ? AND scope = ? ORDER BY id DESC LIMIT 1",
+                                      (item, ident, build.SCOPE)).fetchone()
+                if was is None or not (
+                        was["status"] == "blocked" and not was["run_count"] and was["parent"] is None
+                        or was["status"] == "cancelled" and build.NEEDS_ANSWER in (was["result"] or "")
+                ) or not build.press_items(self.db, item, was["id"]) <= {self.lead, *self.others}:
                     break
             first = was and self.db.execute(
                 "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",

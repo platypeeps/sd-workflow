@@ -83,7 +83,7 @@ def _holders(holders: list[dict]) -> str:
         age = f" ({elapsed(holder['age'])})" if isinstance(holder.get("age"), int) else ""
         groups.setdefault(holder["state"], []).append(name + age)
     return "".join(f". {state.capitalize()}: {', '.join(names)}" for state, names in groups.items()) + \
-        ". End a session in Machines > Sessions to free its slots"
+        ". End a session to free its slots"
 
 
 def plan(connection, *, now: str, sessions=None, gate=None) -> dict:

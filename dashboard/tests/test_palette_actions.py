@@ -7,12 +7,14 @@ from unittest.mock import patch
 from sd_db import runner_exec, workflow
 from sd_db.writes import upsert_repo
 
+from .support import with_built_ins
 from .test_workflow_actions import BrowserSession
 
 
 class PaletteActions(BrowserSession):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         root = Path(self.tmp.name).resolve()
         self.checkout = root / "checkout"
         self.checkout.mkdir()
@@ -41,7 +43,7 @@ class PaletteActions(BrowserSession):
         for endpoint in ("/api/palette/prepare", "/api/palette/1/execute", "/api/palette/1/reconcile"):
             self.assertEqual(self.post(endpoint, {}, **{"X-SD-CSRF": "0" * 64})[0], 403)
         self.assertEqual(self.request("/api/palette?screen=item")[0], 403)
-        self.assertEqual(self.request("/api/executions/1")[0], 403)
+        self.assertEqual(self.request("/api/activity/executions/1")[0], 403)
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
             for changes in ({"command": "unknown"}, {"argv": ["/bin/sh"]}, {"values": {"free_text": "bad"}}, {"item": True}):
                 self.assertEqual(self.post("/api/palette/prepare", {**self.payload(), **changes})[0], 400)
@@ -53,7 +55,7 @@ class PaletteActions(BrowserSession):
         note = prepared["execution"]["note"]
         self.assertEqual(prepared["builds"], [])
         self.assertEqual(self.post(f"/api/palette/{note}/execute", {})[0], 200)
-        status, _, body = self.get(f"/api/executions/{note}")
+        status, _, body = self.get(f"/api/activity/executions/{note}")
         self.assertEqual(status, 200)
         output = json.loads(body)
         self.assertEqual(output["exit_code"], 0)

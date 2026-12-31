@@ -5,7 +5,7 @@
   Data: /api/now, the document now_screen.document builds, read when the page opens and on Refresh.
   Since yesterday (sd:6002, now_screen.digest): merged per repo with the PRs folded, failed with why and fix, questions.
   The Timeline (pack sd:7681): one chart on one time axis, Today's lanes (landed, failed jobs, briefs, sessions) and then
-  one lane per Activity kind (merges, runs, reviews, commands, from /api/activity?range=7d, read when the view first
+  one lane per Activity kind while that plugin is on (merges, runs, reviews, commands, from /api/activity?range=7d, read when the view first
   shows), over the last hour, today, 24 hours or 7 days as its Range picks; a table of the marks and a key to Tasks.
   Under it the spend line (sd:6031): spent in the last 24 hours and each of the last 7, from the cost table; Metrics has the rest.
   The Usage strip (pack sd:9257) is the shell's Usage dropdown beside Read again since pack sd:9569, on every page.
@@ -120,7 +120,7 @@
       <p class="filtered" id="filtered" hidden></p>
       <p class="filtered" id="unread" role="status" hidden></p>
       <div id="snoozed"></div>
-      <p class="foot" id="foot">Waiting elsewhere: <span id="foot-decide">the decisions and review questions on <a href="/decide">Decide</a>, </span>the findings on <a href="/machines">Machines</a>. <code>sd today</code> prints the full status.</p>
+      <p class="foot" id="foot"><span id="foot-decide">The decisions and review questions wait on <a href="/decide">Decide</a>. </span><span id="foot-machines">The findings wait on <a href="/machines">Machines</a>. </span><code>sd today</code> prints the full status.</p>
     </section>
 
     <section id="view-queue" aria-labelledby="queue-h" hidden>

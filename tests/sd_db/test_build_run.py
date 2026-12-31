@@ -4055,6 +4055,134 @@ class Supervise(Case):
         self.assertFalse(supervisor.design_checked(self.CHECKED[:-1]))
         self.assertFalse(supervisor.design_checked(self.CHECKED.replace("parent", "paren_")), "read as a wildcard")
 
+    def test_a_question_on_a_design_holds_each_item_that_names_it(self):
+        """sd:16479: the check's note stands for the whole repository, so its questions and their answers do too: a
+        second slice waits on them, queued before or after, and its builder reads the answer."""
+        def claim():
+            return build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                               root=self.root / "worktrees")
+
+        self.checked_design()
+        slices = [create_item(self.db, kind="task", title=f"Slice {n} of {self.CHECKED}{end}", repo=str(self.repo),
+                              status="ready") for n, end in enumerate(("/design.md", "/design.md", "-two/design.md"))]
+        elsewhere = create_item(self.db, kind="task", title=f"Build {self.CHECKED}", status="ready")
+        second, third, longer = slices
+        build.queue_again(self.db, [second], who="operator", finding="pin the clock")
+        self.plan(claude=["draft"])
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+        waits = f"waits on question note #{asked} on sd:{self.items[0]}"
+        self.assertIsNone(claim(), "the queued slice builds past the question")
+        self.assertIn(waits, self.db.execute("SELECT result FROM build WHERE item = ?", (second,)).fetchone()[0])
+        with self.assertRaisesRegex(build.BuildRefused, waits):
+            build.queue(self.db, [third], who="operator")
+        for free in (longer, elsewhere):
+            self.assertEqual(build_asked.asked(self.db, free), "", "held by the question of another design")
+            self.assertEqual(build.carried_rulings(self.db, free, 0), [])
+        answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: B")
+        resolve_note(self.db, asked)
+        build.queue_again(self.db, [second], who="operator")
+        claimed = claim()
+        assert claimed is not None
+        supervisor = self.supervisor(claimed["id"])
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertEqual(prompt.count(f"- sd:{self.items[0]}, carried ruling #{answer}: Ruling on note #{asked}: B"), 1)
+        self.assertIn("asks: Which?", prompt)
+        self.assertIn("pin the clock", prompt)
+        # The answer is taken back after the claim: the run waits as well, and no builder starts.
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{answer}")
+        self.db.execute("UPDATE note SET resolved_at = NULL WHERE id = ?", (asked,))
+        ended = supervisor.run()
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), ("done", 1))
+        self.assertIn(f"sd:{second} {waits}", self.db.execute(
+            "SELECT detail FROM runner_run WHERE id = ?", (claimed["id"],)).fetchone()[0])
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (second,)).fetchone()[0], "ready")
+
+    def test_a_refused_closed_bundles_finding_reaches_no_build_of_one_item(self):
+        """Review of build/sd-5289: the finding was sent to the closed bundle whole, and no claim ever took it. The item
+        that waited on a question and the one refused beside it each build alone without it."""
+        for alone in (0, 1):
+            with self.subTest(item=alone):
+                self.setUp()
+                items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")
+                         for n in range(2)]
+                build.queue_again(self.db, items, who="operator", finding="share one parser", closed=True)
+                asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+                self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                              root=self.root / "worktrees"))
+                self.assertEqual({row["status"] for row in self.db.execute("SELECT status FROM build")}, {"blocked"})
+                resolve_note(self.db, asked)
+                build.queue(self.db, [items[alone]], who="operator")
+                claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                      root=self.root / "worktrees")
+                assert claimed is not None
+                self.assertNotIn("share one parser", build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief()))
+
+    def closed_pair(self, finding="share one parser"):
+        """Three ready items, the first two pressed as one closed bundle with `finding`."""
+        self.items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")
+                      for n in range(3)]
+        build.queue_again(self.db, self.items[:2], who="operator", finding=finding, closed=True)
+
+    def next_brief(self):
+        """Claim the next bundle and give its builder's brief."""
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        return build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief())
+
+    def sent(self, prompt, finding="share one parser"):
+        """The places in `self.items` whose line of `prompt` carries `finding`."""
+        return [n for n, item in enumerate(self.items) if f"- sd:{item}: {finding}" in prompt]
+
+    def test_a_closed_bundles_finding_reaches_only_a_build_that_holds_each_of_its_items(self):
+        """Review of build/sd-5289, rounds 2 and 3: the finding was the closed bundle's. The same bundle pressed again
+        reads it; another closed bundle and a build of one item do not, though the next closed press replaced the
+        mark on the item, or an edit by hand dropped it."""
+        for name, again, marked, carried in (("the same bundle", (0, 1), True, [0, 1]), ("another", (0, 2), True, []),
+                                             ("alone", (0,), False, []), ("its mate alone", (1,), False, []),
+                                             ("alone, closed", (0,), True, [])):
+            for ended in ("refused", "asked"):
+                with self.subTest(pressed=name, ended=ended):
+                    self.setUp()
+                    self.closed_pair()
+                    if ended == "refused":  # a member waits at the claim: the press ends whole, never run
+                        asked = [add_note(self.db, self.items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")]
+                        self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0,
+                                                      interactive=[], root=self.root / "worktrees"))
+                    else:  # the claimed bundle's builder left no commit: each item waits on a question
+                        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                              root=self.root / "worktrees")
+                        assert claimed is not None
+                        self.bundle = claimed
+                        self.plan(claude=["asked"], sd_review=["clean"])
+                        asked = [add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B")
+                                 for item in self.items[:2]]
+                        self.assertEqual(self.supervisor().run()["outcome"], "done")
+                        self.assertIn(build.NEEDS_ANSWER, self.latest()["detail"])
+                    for note in asked:
+                        resolve_note(self.db, note)
+                    if not marked:
+                        self.db.execute(f"UPDATE item SET fields = json_remove(fields, '$.{build.CLOSED}')")
+                    # A fresh Build each time: the plain verb retries a bundle that ran, whole and on its branch.
+                    press = build.queue_again if ended == "refused" else build.queue
+                    press(self.db, [self.items[n] for n in again], who="operator", closed=marked)
+                    self.assertEqual(self.sent(self.next_brief()), carried)
+
+    def test_a_build_refused_for_a_reopened_dependency_keeps_its_finding(self):
+        """Review of build/sd-5289, round 3: the claim refused the item's own build before it ran, whatever for."""
+        self.items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")
+                      for n in range(2)]
+        build.queue_again(self.db, self.items[:1], who="operator", finding="pin the clock")
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"blocked_by": [self.items[1]]}), self.items[0]))
+        self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                      root=self.root / "worktrees"))
+        self.assertIn(f"waits on sd:{self.items[1]}", self.db.execute("SELECT result FROM build").fetchone()[0])
+        self.db.execute("UPDATE item SET fields = '{}' WHERE id = ?", (self.items[0],))
+        build.queue(self.db, self.items[:1], who="operator")
+        self.assertEqual(self.sent(self.next_brief(), "pin the clock"), [0])
+
     def test_a_design_check_with_no_answer_says_so_and_the_build_goes_on(self):
         for mode, why in (("draft-bad", "the reply has no `## Spec`"), ("silent", "wrote no result line"),
                           ("draft-deny", "permission denied: Write")):
