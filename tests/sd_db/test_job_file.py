@@ -146,6 +146,30 @@ class TheJobFile(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "$A")
 
+    def test_a_subshell_on_one_line_ends_there(self):
+        """Its `)` closes it, so the settings after it are the file's own; the `)` of a case pattern closes nothing."""
+        for text in ("( true )\n", "(cd /x && b)\n", "(b;)\n", "((n++))\n", "f () { b; }\n", "x=1; (b) && c\n", "case x in (y) b ;; esac\n", "(case x in y) b ;; esac)\n", 'echo "$(b)" | (c "d")\n'):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=0\n{text}A=1\n").values["A"], "1")
+        for text in ("case x in\ny) A=1 ;;\nesac\n", "if x; then (b); A=1; fi\n", "( f() { b; }\nA=1\n)\n", "( (b)\nA=1\n)\n", "(\ncase x in\ny) b ;;\nesac\nA=1\n)\n", "(A=1)\n", "( A=1 )\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "$A")
+
+    def test_a_setting_the_file_unsets_is_not_set(self):
+        for text in ("unset A\n", "unset A", "unset -v B A # c\n", "true; unset A; C=1\n", "if x; then b; fi\nunset A\n", "unset A\n# c\n", "A=2\nunset A\nC='d'\n", "unset B \\\n  A\n"):
+            with self.subTest(text=text):
+                self.assertNotIn("A", job_file.read(f"A=1\n{text}").values)
+        self.assertEqual(job_file.read("A=1\nB=$A\nunset A\nA+=2\n").values, {"A": "2", "B": "1"})
+        for text in ("if x; then unset A; fi\n", "x && unset A\n", "unset A && x\n", "(unset A)\n", "f() {\nunset A\n}\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=1\n{text}").values, {"A": "$A"})
+        for text in ("unset AB\n", "unset -f A\n", "echo 'unset A'\n", "# unset A\n", "x-unset A\n", "if x; then unset B; fi\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=1\n{text}").values, {"A": "1"})
+        for text in ('unset "A"\n', "unset B 'A'\n", "unset $NAMES\n", "unset A[1]\n", "unset A#c\n", "unset A#c d\n", "unset B A#\n", "unset -v A#c; B=1\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the names of an unset on line 2 are not told"):
+                job_file.read(f"A=1\n{text}")
+
     def test_a_case_inside_a_substitution_is_refused(self):
         """The `)` of its pattern looks like the substitution's end, so its settings would count as the file's."""
         for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n",
