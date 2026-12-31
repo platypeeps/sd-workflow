@@ -81,3 +81,15 @@ followups, and saves Gmail drafts. It sends nothing and commits nothing. Its fil
 `sweep.<realm>.*` settings in the workflow database, which Settings edits under Sweeps (sd:5109); `/api/tasks`' `sweeps` and `GET /api/tasks/sweep/status` read each realm's last run.
 Each source keeps its own checkpoint: a done run that could not read one says "not read: jira", and that source
 is read again from its older time next run.
+
+## In Help (50)
+
+- [Tasks](/tasks): every item but the ideas and followups Decide lists, with its notes, status and controls.
+  Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
+  A preview item's page also shows a Preview panel, once preview mode's own switch (`sd.preview` names 15925) is on: whether the item's switch is on, the address of each repository's preview, its size, and its slices: building, in the lane, waiting or landed.
+  Its four controls change one row each. Start preview names the item in its repository's preview, and Stop preview takes it out; Health's Services starts and stops the preview itself. Turn on for everyone and Turn off ask first and name each page, route and job. A page shows or hides once the dashboard restarts, and the panel gives the line until then. Turn on for everyone needs a started preview, and every repository of the item under the managed policy.
+  Size counts what is not on main yet and says Fine, Getting big or Too big, with what to do; it blocks nothing. It is Not known while a figure did not read. An open preview item that is not Fine has a row in Today's Needs you.
+  Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity while that plugin is on.
+  Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
+  A note that starts `claimed:` is refused while another session's claim, under 24 hours old, holds the item, as `sd task note` refuses it.
+  Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.

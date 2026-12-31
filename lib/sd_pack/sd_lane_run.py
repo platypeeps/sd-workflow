@@ -100,6 +100,7 @@ from sd_lane_train import (
     freeze_said,
     held,
     hub_fault_of,
+    landed_in_train,
     sent_train_settled,
     settle_mark,
     speculate,
@@ -193,14 +194,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                     entry, token = next_claim(queue, environ, deadline, answer)
                     if entry is None:
                         break
-                    train = start_train(entry, queue, gate, environ, gates, deadline)
-                    if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
-                        gates.append(train)  # held before it starts: a TERM in its start ends it
-                        train.start()
-                    for made in speculate(entry, queue, gate, gates, deadline):
-                        gates.append(made)  # held before it starts: a TERM in its start ends it
-                        made.start()
-                    row, stopped = run_entry(root, queue, entry, token, environ, ship, note or default_note, deadline)
+                    row, stopped = run_beside(root, queue, entry, token, environ, ship, note or default_note, deadline,
+                                              gate, gates)
                     if row is not None:
                         ran.append(row)
                     if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
@@ -438,8 +433,8 @@ def gate_stale(held: SpeculativeGate, entry: dict[str, Any], merged: bool,
     Each predicted entry must land, in the gate's order, before its
     follower is claimed. One that did not merge, merged out of that
     order, or that `rows` hold neither pending nor running, held, or
-    pending behind the follower, cannot (notes #71950, #72581). Unread
-    rows (None) prove nothing.
+    pending behind the follower, cannot (notes #71950, #72581). Nor does
+    a follower a train landed (sd:16560). Unread rows (None) prove nothing.
     """
     if merged and entry["id"] not in held.chain and entry["id"] != held.follower[0]:
         return f"sd:{entry['item']} merged outside the landing this gate predicted"
@@ -451,6 +446,8 @@ def gate_stale(held: SpeculativeGate, entry: dict[str, Any], merged: bool,
         return None
     order = [queued["id"] for queued in rows if queued.get("status") == "pending"]
     by_id = {queued["id"]: queued for queued in rows}
+    if landed_in_train(own := by_id.get(held.follower[0], {})):
+        return f"sd:{own['item']} landed in a train, so this gate has nothing left to prove"
     for wanted in held.chain[len(held.landed):]:
         queued = by_id.get(wanted)
         if queued is None:
@@ -503,6 +500,25 @@ def remaining(deadline: float, cap: float) -> float:
     """The seconds from `clock` to `deadline`, from 0 to `cap`: NaN, a past deadline or an unknown clock is 0."""
     left = deadline - clock()
     return min(float(cap), left) if left > 0 else 0.0
+
+
+def run_beside(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str, environ: dict[str, str],
+               ship: Ship, note: Note, deadline: float, gate: Gate, gates: list[SpeculativeGate]
+               ) -> tuple[dict[str, Any] | None, str | None]:
+    """`run_entry`, with its train's gate and the next entries' gates started beside it and added to `gates`.
+
+    One gate slot stays free of them until the entry ends, so its own gate finds one (sd:16560).
+    """
+    import sd_slot_pool  # noqa: PLC0415 -- only the runner reads it
+    with sd_slot_pool.entry_runs(environ):
+        train = start_train(entry, queue, gate, environ, gates, deadline)
+        if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
+            gates.append(train)  # held before it starts: a TERM in its start ends it
+            train.start()
+        for made in speculate(entry, queue, gate, gates, deadline):
+            gates.append(made)  # held before it starts: a TERM in its start ends it
+            made.start()
+        return run_entry(root, queue, entry, token, environ, ship, note, deadline)
 
 
 def run_entry(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str, environ: dict[str, str],

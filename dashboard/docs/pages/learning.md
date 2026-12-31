@@ -26,3 +26,7 @@ through the writing plugin's Run action, which the read names in `add`
 
 `GET /api/vault/areas` is the vault tile, `sd_tile.py vault`: the areas and
 the inbox. The Notes page draws it as its Vault section.
+
+## In Help (100)
+
+- Learning, at `/vault/learning`, built in as Vault, off on a new install, and turned on or off in Settings, under Plugins: the vault's books, articles, courses and videos in one list; Kind picks one of them. Off, Notes shows no daily note and no Vault section.

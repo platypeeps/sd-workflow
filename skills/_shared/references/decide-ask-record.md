@@ -33,6 +33,8 @@ Option: <b>' --kind question
 - File each item with its ref, and the same ref as the body's first line:
   `sd task add "<title>" --priority <1-4> --belongs-to <path> --ref <tag>:<date>:<slug> --body 'ref: <tag>:<date>:<slug>'`.
   Put any further body text after that line, and keep the line in every later body edit: it is how a done item is found after a week.
+- File work a builder can do (code, docs, tests) as `--kind task`, and use `--kind followup` only for a step a person or a session does: no build takes a followup.
+  A followup says who does the step, and has a due date or a waits-on item: add `--due <YYYY-MM-DD>`, or run `sd task edit N --blocked-by K` once it is filed.
 - `<date>` is the run's start date in the machine's local zone, as `YYYY-MM-DD`, kept for the whole run even past midnight.
 - `<slug>` names the finding in lowercase ASCII letters, digits and hyphens, at most 40 characters: no space, colon or newline.
 - A rerun files the same finding under the same ref. The add then refuses and names the item filed before: use that item, and do not file it again.

@@ -900,6 +900,10 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
             raise
         raise WorkRefusal(f"{refused}; or close with `{_retry_with_resolve(args)}`, "
                           f"which resolves them too") from None
+    if args.status == "ready" and result["item"]["kind"] == "followup" and result["item"]["repo"]:
+        # stderr, so `--json` says it too (sd:16606).
+        print("sd: advisory: no build takes a followup; if a builder can do it: "
+              f"sd task edit {args.item} --kind task", file=sys.stderr)
     spawned = result.get("next_occurrence")
     following = None if spawned is None else workflow.item_state(connection, spawned)["item"]
     return result, following
