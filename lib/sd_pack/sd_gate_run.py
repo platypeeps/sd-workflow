@@ -53,6 +53,7 @@ import sd_gate_cache
 import sd_gate_fix
 import sd_gate_receipts
 import sd_gate_slots
+import sd_lane_base
 import sd_lib
 import sd_store
 
@@ -67,10 +68,12 @@ REPORT_GRACE_SECONDS = 60
 STDERR_TAIL_CHARS = 4000
 LOCAL_BLOCK = "CLAUDE.local.md"
 #: Variables the child must not inherit from the caller: Python package selectors, forced colour, a speculative mark
-#: (only `speculative` sets it, in the child, sd:13046), and the operator's Rust build folder, which
+#: (only `speculative` sets it, in the child, sd:13046), the lane runner's mark on the `sd-ship` it starts, which made
+#: prepare miss the receipt of the runner's own early gate (sd:16605), and the operator's Rust build folder, which
 #: `sd_gate_cache.cargo_target` replaces with the gate's own (sd:2493).
 DROPPED_ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX", "__PYVENV_LAUNCHER__", "FORCE_COLOR",
-                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE, sd_gate_slots.PLACE_VARIABLE)
+                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE, sd_gate_slots.PLACE_VARIABLE,
+                       sd_lane_base.LANE_CHILD)
 #: Session variables, by name or prefix: dropped so two sessions' passes at one head bind equal (sd:1912, D1; fnm's per-shell folder, sd:2602; `jev`'s per-run id, sd:3013).
 SESSION_ENVIRONMENT = ("CLAUDECODE", "TERM_SESSION_ID", "PWD", "OLDPWD", "SHLVL", "_", "FNM_MULTISHELL_PATH", "JEV_RUN")
 SESSION_PREFIXES = ("CLAUDE_", "HERDR_", "ITERM_")
@@ -130,7 +133,7 @@ def gate_inputs(root: pathlib.Path, head: str, tree: str | None = None, own: boo
 
 
 def gate_environment(root: pathlib.Path, environ: dict[str, str] | None = None) -> dict[str, str]:
-    """The caller's environment without package selectors, forced colour, the operator's `CARGO_TARGET_DIR`,
+    """The caller's environment without package selectors, forced colour, the operator's `CARGO_TARGET_DIR`, the lane's mark,
     session variables, `PATH` entries in `root`, no folder (fnm's per-shell link, sd:2772) or venv `bin`s; each resolved.
 
     Plus `SD_LOCAL_GATE=1`, `NO_COLOR=1` and `PYTHON_COLORS=0`, whatever the caller had them set to,
