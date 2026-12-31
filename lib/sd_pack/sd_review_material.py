@@ -486,7 +486,8 @@ CRITERIA_ASK = (
     "head plainly does not do it. One that needs a live run, a later measurement, a person or the repository's gate to "
     "settle is no miss. Each miss is one finding: family is criterion; summary starts `sd:N criterion K:` with the item "
     "and number of the line, then says in your own words what is missing; path is an existing file where it belongs, one "
-    "the change touches where one fits; evidence names what you read; trigger is recorded; base is lacks.")
+    "the change touches where one fits; evidence names what you read; trigger is "
+    "recorded, or loss_or_leak when the miss loses data or leaks a secret; base is lacks.")
 SLICE_NOTE = "[advisory: the branch builds a slice of the item, which stays open]"
 CRITERION_FINDING = re.compile(r"\s*sd:([0-9]{1,18}) criterion ([0-9]{1,9}):", re.IGNORECASE)
 BULLET = re.compile(r"^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?", re.MULTILINE)

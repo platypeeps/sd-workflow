@@ -67,6 +67,7 @@ class CriteriaPromptTests(CriteriaFixture):
         self.assertIn(material.CRITERIA_HEADER, prompt)
         self.assertIn(f"\n- sd:{finished} criterion 1: a stopped run writes no row.\n- sd:{slice_of} criterion 1: the log", prompt)
         self.assertNotIn("Notes follow", prompt)
+        self.assertIn("loss_or_leak when the miss loses data", prompt.split(material.CRITERIA_HEADER, 1)[1].split("\n- sd:", 1)[0])
         self.assertEqual(line, f"sd:{finished} (finished): 1 of 1 sent from the item body; "
                                f"sd:{slice_of} (slice): 1 of 1 sent from the item body")
         self.assertEqual(stderr, "")
@@ -170,6 +171,15 @@ class CriteriaDispositionTests(CriteriaFixture):
         self.commit(f"feat: the rest\n\nCloses: sd:{item}")
         row = self.reviewed(f"sd:{item} criterion 1: nothing stops the write")
         self.assertEqual((row["disposition"], row["summary"]), ("blocking", f"sd:{item} criterion 1: nothing stops the write"))
+
+    def test_a_missed_criterion_that_loses_data_blocks_on_a_slice(self) -> None:
+        item = self.item()
+        self.commit(f"feat: a slice\n\nRefs: sd:{item}")
+        for said, changes in (("nothing stops the write", {"trigger": "loss_or_leak"}), ("the stop loses data", {}),
+                              ("nothing stops the write", {"family": "data-loss"})):
+            with self.subTest(said=said, **changes):
+                row = self.reviewed(f"sd:{item} criterion 1: {said}", **changes)
+                self.assertEqual((row["disposition"], row["summary"]), ("blocking", f"sd:{item} criterion 1: {said}"))
 
     def test_a_missed_criterion_blocks_when_the_reader_says_the_base_lacks_it_too(self) -> None:
         item = self.item()
