@@ -342,10 +342,11 @@ class TheWrites(Run):
                       ({"action": "build.get", "build": n + 99}, 400, "is not a build"),
                       ({"action": "build.get"}, 400, "takes build")])
 
-    def test_the_writing_kinds_actions_are_not_the_core_s(self):
-        """sd:16366: the writing plugin declares them under its own prefix, so an old name is unknown here."""
+    def test_the_actions_a_plugin_took_are_not_the_core_s(self):
+        """sd:16366, sd:16367: the writing and Studio plugins declare them under their prefix; an old name is unknown."""
         gone = {"idea.capture", "idea.restore", "tip.restore", "learning.add", "topic.add", "topic.remove", "topic.restore",
-                "topic.delete", "watch.refresh", "watch.add", "watch.remove", "watch.restore", "watch.delete"}
+                "topic.delete", "watch.refresh", "watch.add", "watch.remove", "watch.restore", "watch.delete",
+                "studio.check", "studio.episode", "studio.song", "studio.session"}
         self.assertEqual(sorted(gone & (set(run_actions.ACTIONS) | run_actions.SESSIONS)), [])
         self.refused([({"action": name}, 400, "Choose one of") for name in sorted(gone)])
 
@@ -373,7 +374,6 @@ class TheWrites(Run):
         with patch("sd_db.credentials.signin", lambda probe, env: "! sdm-login"):
             self.refused([({"action": "skill.run", "skill": "demo", "repo": str(self.repo_dir)}, 400, "Choose one of"),
                           ({"action": "skill.adopt", "source": "o/r"}, 400, "Choose one of"),
-                          ({"action": "studio.session", "project": "art/shirts/cat"}, 400, "Choose one of"),
                           ({"action": "credentials.signin", "probe": "sdm"}, 400, "the Sessions plugin is off")])
         self.assertEqual(self.launched, [])
         with patch("sd_db.credentials.signin", lambda probe, env: "consent"):
