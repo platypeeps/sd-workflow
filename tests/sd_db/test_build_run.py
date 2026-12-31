@@ -5066,7 +5066,8 @@ class Supervise(Case):
     def test_an_edit_undone_past_a_merge_of_main_is_main_s_when_main_makes_it(self):
         """Review of build/sd-5320: an edit lives on only where each later state of the branch holds it. One the
         branch undid after a merge of main, and main then made, is main's; one main made too stays the
-        branch's through a second merge. An edit git cannot take back out (main deleted the file) counts."""
+        branch's through a second merge. An edit in a file main deleted counts, and so does every edit git
+        cannot take back out: a merge that does not read proves no drop."""
         self.press()
         supervisor = self.supervisor()
         repo, commit, code, main = self.edits()
@@ -5077,6 +5078,14 @@ class Supervise(Case):
         second = main(undone=code("undone", "raise"))
         with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
             self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set()})
+            read = build_run._read
+
+            def refused(argv, **kwargs):
+                if any(part.startswith("--merge-base=") for part in argv):
+                    raise build_run.Unread("git merge-tree failed: exit 129")
+                return read(argv, **kwargs)
+            with patch_family(build_run, "_read", refused):
+                self.assertEqual(supervisor.branch_delta(first, second), {"kept.py": set(), "undone.py": set()})
             commit(lost=code("lost", "raise"))
             third = main("lost", resolved=(("lost",), {}))  # lost.py: main's delete against the branch's edit
             self.assertEqual(supervisor.branch_delta(second, third), {"kept.py": set(), "lost.py": set()})

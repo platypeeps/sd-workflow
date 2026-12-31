@@ -787,9 +787,11 @@ class ReviewSteps:
         main made it too (sd:16566). The branch's commits fall into runs, one for each commit of main they
         stand on; a run's edit is its last commit against that one, so an edit undone is none. An edit lives
         on where taking it back out changes each later run's last commit, `head` among them, hunk by hunk: one
-        the branch dropped for main's conflicts there, stays as it is (`-X ours`), and is main's. A merge git
-        cannot make (main deleted the file) proves no drop, so the run's paths count.
-        ponytail: an own line that touches a dropped one is one hunk with it, and goes with it."""
+        the branch dropped for main's conflicts there, stays as it is (`-X ours`), and is main's. Where one
+        side has no file git keeps the other's (exit 1): a file main deleted counts. A merge git cannot make
+        proves no drop, so the run's paths count.
+        ponytail: an own line that touches a dropped one is one hunk with it, and goes with it; so do the lines
+        of a file the branch added that main's file of that name shares, unless the two are one."""
         def names(*args: str) -> set[str]:
             return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--name-only", "-z",
                                            "--no-renames", *args], env=self.env).split("\0")))
@@ -805,7 +807,7 @@ class ReviewSteps:
                 try:
                     paths &= names(_read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree",
                                           "--no-messages", "-X", "ours", "-X", "no-renames", f"--merge-base={last}",
-                                          state, base], env=self.env).strip(), state)
+                                          state, base], env=self.env, ok=(0, 1)).split("\n", 1)[0], state)
                 except Unread:
                     pass
             found |= paths
