@@ -34,7 +34,9 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
 sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
+import sd_gate_slots  # noqa: E402
 import sd_lane  # noqa: E402
+import sd_slot_pool  # noqa: E402
 from sd_db.retention import LANE_LOG  # noqa: E402
 from sd_db.testing.family import patch_family  # noqa: E402
 
@@ -3646,6 +3648,34 @@ class Speculation(Trees):
                          self.caught_up(git(self.second, "rev-parse", "HEAD"), "origin/main"))
         self.assertTrue(self.seen["gate ran while entry 1 shipped"])
 
+    def test_two_speculative_gates_leave_a_slot_for_the_running_entry(self) -> None:
+        """sd:16560. Two speculative gates took both slots while entry 1 was in review, and its own gate waited."""
+        check = sd_lib.sibling("sd_check_under_test", "sd-check")
+        self.environ[sd_gate_slots.DIRECTORY_VARIABLE] = str(self.tmp / "slots")  # never the machine's own
+        slots = {**self.environ, "SD_GATE_SLOTS": "2", "SD_GATE_LOAD_MAX": "0", "SD_GATE_SETTLE_SECONDS": "0"}
+        speculative = {**slots, sd_gate_slots.SPECULATIVE_VARIABLE: "1"}
+        taken: dict[str, Any] = {}
+
+        def take(name: str, environ: dict[str, str]) -> None:
+            taken[name], _report = check.take_slot(environ, 1)  # as the gate's own `sd-check` waits, one second here
+            if taken[name] is not None:
+                self.addCleanup(taken[name].release)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "1":
+                with contextlib.redirect_stderr(io.StringIO()):
+                    for name, environ in (("next", speculative), ("after next", speculative), ("own gate", slots)):
+                        take(name, environ)
+            return self.ship(argv, log)
+        self.queue_both()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual({name: slot is not None for name, slot in taken.items()},
+                         {"next": True, "after next": False, "own gate": True})
+        taken["own gate"].release()
+        with contextlib.redirect_stderr(io.StringIO()):
+            take("after next", speculative)
+        self.assertIsNotNone(taken["after next"], "the reserve ends with the entry")
+
     def test_the_next_prepare_starts_after_the_speculative_gate_ends(self) -> None:
         self.queue_both()
         sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
@@ -4516,6 +4546,24 @@ class TrainLanding(Trees):
                                                                     if argv[2] == "reconcile")):]
                  if int(argv[argv.index("--item") + 1]) == 2 and argv[2] in ("prepare", "merge")]
         self.assertEqual(after, [], "a reconciled member was prepared or merged again")
+
+    def test_a_train_gate_that_outlasts_the_landing_keeps_the_members_landed_record(self) -> None:
+        """Lane review of sd:16560: with one slot the train's early gate waits until the claimed entry ends. Its
+        result then replaced the top's landed record, so the top's claim prepared a delivered member again."""
+        where = self.tmp / "slots"
+        self.environ[sd_gate_slots.DIRECTORY_VARIABLE] = str(where)  # never the machine's own
+
+        def gate(root: pathlib.Path, head: str, base: str) -> dict:
+            for _ in range(600):  # as its `sd-check` waits for a slot: until the entry ends
+                if not sd_slot_pool.entry_running(where):
+                    break
+                time.sleep(0.05)
+            return self.gate(root, head, base)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, gate)
+        self.assertEqual(len(self.landed), 1)
+        top = self.entries()[2]
+        self.assertEqual((top["status"], top["train"]["status"], top["merge_commit"]), ("merged", "landed", "merged-3"))
 
     def test_a_member_whose_landing_reconcile_held_its_delivery_is_claimed_again(self) -> None:
         """A reconcile with its delivery pending is no proof of delivery: that member's claim runs as before."""
@@ -5615,6 +5663,16 @@ class SettlePrerequisite(unittest.TestCase):
         self.settle(gates, rows, {"id": "A", "item": 1}, "merged")
         rows[1]["status"] = "failed"
         return gates, gate, self.settle(gates, rows, {"id": "X", "item": 4}, "failed")
+
+    def test_a_gate_whose_own_entry_landed_in_a_train_ends_unwaited(self) -> None:
+        """Lane review of sd:16560: a gate held back for a slot would run in full for an entry already on main."""
+        gate = self.gate_on(("A",))
+        gates = [gate]
+        rows = [{"id": "A", "item": 1, "status": "merged"},
+                {"id": "C", "item": 3, "status": "pending", "train": {"status": "landed", "reconciled": True}}]
+        self.assertLess(self.settle(gates, rows, {"id": "A", "item": 1}, "merged"), 1)
+        self.assertEqual((gates, gate.cancelled), ([], True))
+        self.assertIn("sd:3 landed", gate.why)
 
     def test_a_prerequisite_that_cannot_land_first_ends_the_gate_unwaited(self) -> None:
         for name, b in [("held", {"status": "pending", "held": True}), ("cancelled", {"status": "cancelled"}),
