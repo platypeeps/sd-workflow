@@ -2659,6 +2659,12 @@ class TheHealthMove(PageScript):
         self.assertNotIn('data-view="schedules"', out["R"]["lamps"])
         self.assertIn(f'<a href="#view=machine" data-machine-health="{HUB}">Every finding on {HUB}</a>', out["R"]["det"])
         self.assertIn('<a href="/jobs#view=jobs">Jobs</a>', out["R"]["det"])
+        # sd:16360: with the Jobs plugin off neither the link nor the palette's command is there.
+        off = self.run_page(press_card(HUB) + " R.det = ELS.details.html; R.labels = window.PAGE_COMMANDS.map(c => c.label);",
+                            extra="window.SHELL_PAGES = { Machines: '/machines' };\n")["R"]
+        self.assertIn("Every finding on", off["det"])
+        self.assertNotIn("/jobs", off["det"])
+        self.assertEqual(off["labels"], [])
         for where in (out["R"]["machines"], out["R"]["det"]):
             self.assertNotIn('data-id="svc:', where)
             self.assertNotIn('id="svc-h"', where)
@@ -3180,7 +3186,7 @@ ELS.details.html = 'the other view'; await flush(); R.det = ELS.details.html;"""
         self.assertIn('<a href="#view=sessions">Sessions</a>', bare["det"])
         self.assertEqual(bare["labels"], ["Show scheduled jobs"])
         self.assertIsNone(bare["href"])
-        there = self.run_page(body, machines=self.fleet(), extra="window.SHELL_PAGES = { Repos: '/github/repos' };\n")["R"]
+        there = self.run_page(body, machines=self.fleet(), extra="window.SHELL_PAGES = { Jobs: '/jobs', Repos: '/github/repos' };\n")["R"]
         self.assertIn(' · <a href="/github/repos#view=repos">Repos</a> · <a href="#view=sessions">Sessions</a>', there["det"])
         self.assertEqual(there["labels"], ["Show scheduled jobs", "Open system repo settings"])
         self.assertEqual(there["href"], "/github/repos?repo=~%2Frepos%2Fsystem#view=repos")

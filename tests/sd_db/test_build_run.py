@@ -5927,6 +5927,7 @@ class Supervise(Case):
         detail = self.latest()["detail"]
         self.assertIn("changes no file against its base", detail)
         self.assertNotIn("gave no answer", detail)
+        self.assertIn(activity_reads.NO_DIFF, detail)
 
     def test_a_rate_limited_review_waits_and_asks_again(self):
         """sd:9882: a rate limit blocked the build and parked its item; it waits the window out instead."""
