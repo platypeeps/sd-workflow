@@ -821,7 +821,7 @@ def stranded_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
 
 def preview_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     """Each preview item whose size is not fine (sd:16351, `preview.size_rows`), as a look Needs you row with what to do; a
-    size that did not read is a queued one. None while preview mode's own switch is off; a read that failed is a dark row."""
+    size that did not read is a queued one, and a read that failed is a dark row."""
     from .preview import size_rows
 
     try:

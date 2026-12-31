@@ -36,8 +36,7 @@ every other row keeps its handler.
 
 The item's own page draws the document's `preview` as a Preview panel (`preview.panel`, sd:16350): the
 item's switch, its addresses, its size, its slices and its controls. It is `null` for an item no switch and no `preview` declaration names
-that Start preview cannot name either,
-and for every item while preview mode's own switch, 15925, is off.
+that Start preview cannot name either.
 Its size (sd:16351, `preview._size`) is the lines, paths and commits the item's open and unlanded branches have over main, the slices
 that wait for review, the last landing and that landing's lane time. In a team's repository it also names the pull
 requests that wait for a reviewer; a GitHub sync that was cut leaves that figure unread. The seeds beside `preview.LINES` make it big or too big; a figure that did not read is
@@ -47,7 +46,6 @@ Its four controls (sd:16352) post `{item, action}` to `/api/tasks/preview` (`pre
 the press. `start` and `stop` write the `preview` declaration of the item's repository; `on` and `off` write the live `sd.preview` row, `on` only where
 the policy mode of every repository of the item is `managed`. One that no longer applies answers 409 and writes nothing. A preview server offers
 none. No control gives an `sd` line: `sd db repo declare` and `sd config set` replace the whole row, so a copied line would undo a change made since.
-The first turn-on of 15925 itself has no panel yet: use Settings.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 It is the Experiments plugin's (sd:16364): off, the item shows no such field, and a published row keeps its link.
@@ -87,7 +85,7 @@ is read again from its older time next run.
 
 - [Tasks](/tasks): every item but the ideas and followups Decide lists, with its notes, status and controls.
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
-  A preview item's page also shows a Preview panel, once preview mode's own switch (`sd.preview` names 15925) is on: whether the item's switch is on, the address of each repository's preview, its size, and its slices: building, in the lane, waiting or landed.
+  A preview item's page also shows a Preview panel: whether the item's switch is on, the address of each repository's preview, its size, and its slices: building, in the lane, waiting or landed.
   Its four controls change one row each. Start preview names the item in its repository's preview, and Stop preview takes it out; Health's Services starts and stops the preview itself. Turn on for everyone and Turn off ask first and name each page, route and job. A page shows or hides once the dashboard restarts, and the panel gives the line until then. Turn on for everyone needs a started preview, and every repository of the item under the managed policy.
   Size counts what is not on main yet and says Fine, Getting big or Too big, with what to do; it blocks nothing. It is Not known while a figure did not read. An open preview item that is not Fine has a row in Today's Needs you.
   Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity while that plugin is on.

@@ -5100,8 +5100,8 @@ class TheItemPage(ScreenCase):
         self.assertIn("The artifact at <code>docs/work/x/prd.md</code> could not be read from <code>abc1234</code>.", page)
         self.assertNotIn("does not parse", page)
 
-    def test_the_preview_panel_shows_only_behind_the_switch_and_writes_nothing(self):
-        """sd:16350: no panel while sd:15925's switch is off; on, the state, the address and the slices, and no write."""
+    def test_the_preview_panel_shows_only_on_a_preview_item_and_writes_nothing(self):
+        """sd:16350: no panel on an item no preview names; on a preview item, the state, the address and the slices, and no write."""
         plan = self.ids["plan"]
         self.assertIsNone(self.details[str(plan)]["preview"])
         self.assertNotIn("preview-h", self.run_item(f"/items/{plan}")["R"]["item"])
