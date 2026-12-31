@@ -86,12 +86,13 @@ def recent_runs(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.R
 
 def item_runs(connection: sqlite3.Connection, items: Iterable[int]) -> list[sqlite3.Row]:
     """Each build and teammate run that worked on one of `items`, oldest first (sd:16350): its `build`, `repo`,
-    `branch`, `work_path`, `created_at`, `released_at`, `outcome`, `step` and `detail`. A bundle's run is its lead's, so a member's build answers with that one, up to its
+    `branch`, `work_path`, `created_at`, `released_at`, `outcome`, `step`, `detail` and `authored_head`. A bundle's run is its lead's, so a member's build answers with that one, up to its
     own `run_count`, as `recent_runs`: a member that landed is in no later run of its lead;
     a cancelled build answers with none, nor does a run that ended with no commit (`build_reap._empty`)."""
     return connection.execute(
         "SELECT DISTINCT runner_run.id, runner_run.build, runner_run.repo, runner_run.branch, runner_run.work_path, runner_run.created_at, "
-        "runner_run.released_at, runner_run.outcome, runner_run.step, runner_run.detail FROM build JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "runner_run.released_at, runner_run.outcome, runner_run.step, runner_run.detail, runner_run.authored_head "
+        "FROM build JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
         "AND build.run_count >= runner_run.run "
         "WHERE build.item IN (SELECT value FROM json_each(?)) AND build.scope IN ('build', 'teammate') "
         "AND build.status != 'cancelled' AND NOT (build.scope = 'build' AND runner_run.step = 'building' "

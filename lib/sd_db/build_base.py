@@ -188,7 +188,7 @@ OPUS, SONNET = "opus", "sonnet"
 #: The fields a supervisor may write on its own open run.
 RUN_FIELDS = frozenset({"step", "heartbeat_at", "supervisor_pid", "supervisor_pgid", "supervisor_start", "session_id",
                         "log_path", "builder_pgid", "builder_start", "review_round", "final", "detail", "model",
-                        "base_head"})
+                        "base_head", "authored_head"})
 #: Every run column a reap decides on. Its compare-and-set, and the settle after it, match them all against the
 #: row the reap read, so a writer between the read and the write (a beat, a registration, `enqueued`, a cancel)
 #: makes the reap do nothing that tick.

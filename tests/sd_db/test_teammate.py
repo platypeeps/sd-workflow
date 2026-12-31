@@ -6,6 +6,7 @@ these tests. The merge guard's and the backup's are in `test_ship.py` and
 readers' in the dashboard's `test_build_panel.py` and `test_now_screen.py`.
 """
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -680,6 +681,26 @@ class End(Case):
                          ["in_progress", "blocked"])
         self.assertEqual(teammate.open_runs(self.db), [])
         self.start([first])  # ended, the items take a new run
+
+    def test_an_end_records_the_tip_of_the_runs_branch(self):
+        """sd:16624: once the branch is deleted, only this tells what the run built."""
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root / "c"), "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                   *args], check=True, capture_output=True, text=True).stdout.strip()
+        (self.root / "c").mkdir()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "chore: start")
+        git("branch", "feat/x")
+        built = git("rev-parse", "feat/x")
+        git("commit", "-q", "--allow-empty", "-m", "chore: another branch is checked out")
+        upsert_repo(self.db, str(self.root / "c"), remote="/fixture/remote-c", managed=1)
+        for repo, tip in ((str(self.root / "c"), built), (A, None)):
+            with self.subTest(repo=repo):
+                item = self.item(repo)
+                run = self.start([item])
+                teammate.end(self.db, item)
+                row = self.run_row(run["id"])
+                self.assertEqual((row["authored_head"], row["outcome"]), (tip, "done"))
 
 
 class Release(Case):

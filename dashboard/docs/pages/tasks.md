@@ -41,7 +41,8 @@ and for every item while preview mode's own switch, 15925, is off.
 Its size (sd:16351, `preview._size`) is the lines, paths and commits the item's open and unlanded branches have over main, the slices
 that wait for review, the last landing and that landing's lane time. In a team's repository it also names the pull
 requests that wait for a reviewer; a GitHub sync that was cut leaves that figure unread. The seeds beside `preview.LINES` make it big or too big; a figure that did not read is
-named, and then the size is never fine.
+named, and then the size is never fine. A run's branch that landed outside the lane and was deleted waits no longer once main holds the tip
+its run ended at, or its lines in commits that name the item (`preview._landed_by_hand`); a run with no recorded tip stays waiting.
 Its four controls (sd:16352) post `{item, action}` to `/api/tasks/preview` (`preview.request`), which works the write out again from the rows at
 the press. `start` and `stop` write the `preview` declaration of the item's repository; `on` and `off` write the live `sd.preview` row, `on` only where
 the policy mode of every repository of the item is `managed`. One that no longer applies answers 409 and writes nothing. A preview server offers
