@@ -355,6 +355,11 @@ class SliceBuilderTestPause(unittest.TestCase):
         self.assertIn("exits 75", body)
         self.assertNotIn("exits 69", body)
 
+    def test_the_slice_builder_runs_a_long_module_in_shards(self) -> None:
+        """sd:16620: whole, the longest modules outlast the 600 s limit; the gate's runner splits them."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        self.assertIn("`make test SUITE=<module>`", body.split("\n5. ", 1)[1].split("\n6. ", 1)[0])
+
 
 class SliceBuilderResultNote(unittest.TestCase):
     """pack sd:5963. The retired runner wrote each run's result to its item;

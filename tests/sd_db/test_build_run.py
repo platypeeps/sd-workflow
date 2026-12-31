@@ -7588,6 +7588,10 @@ class Supervise(Case):
         self.assertIn("`timeout: 600000`", build_run.BRIEF)
         self.assertIn("never `run_in_background`", build_run.BRIEF)
 
+    def test_the_brief_names_the_sharded_run_for_a_long_module(self):
+        """sd:16620: a builder ran a 456-test class whole, was stopped at 20 minutes and left it to the lane."""
+        self.assertIn("`sd gate run --max-wait 240 -- env -u TEST_WORKERS make test SUITE=<module>`", build_run.BRIEF)
+
     def test_a_requeued_bundle_briefs_the_findings_sent_to_its_branch(self):
         """Pack sd:6020: Send to builder writes a finding note and queues the bundle again; the fresh builder's brief
         names the finding and the branch it resumes, and leaves out a note from before the bundle's first run."""

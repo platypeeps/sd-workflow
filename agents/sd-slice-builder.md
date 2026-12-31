@@ -64,6 +64,8 @@ multi-file code, tests and evidence. You hold no Agent tool; do the work yoursel
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
+   For a module too long for one run, make `make test SUITE=<module>` the test command where the Makefile's `test`
+   takes `SUITE`: the gate's own runner splits this pack's longest modules into shards and fails when one fails.
    Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
    Then run `make precheck` the same way where the Makefile defines it, a required step: the gate runs it first.
    It runs `make lint`, the mypy ratchet included, and the gate's fast tests; touched suites missed a file-mode
