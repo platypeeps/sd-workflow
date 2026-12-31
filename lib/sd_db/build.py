@@ -247,6 +247,7 @@ from .build_paused import STOP_MARK as STOP_MARK
 from .build_paused import hold_unstarted as hold_unstarted
 from .build_paused import is_paused as is_paused
 from .build_paused import lifted_pauses as lifted_pauses
+from .build_paused import limit_said as limit_said
 from .build_paused import paused_repos as paused_repos
 from .build_paused import set_paused as set_paused
 from .build_paused import still_running as still_running

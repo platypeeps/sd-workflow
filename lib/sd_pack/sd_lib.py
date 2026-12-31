@@ -378,14 +378,12 @@ CORE_CONFIG = {
                                 "own database serves it, runs merge lanes and moves the hub pin only while its name "
                                 "matches. Unset means no check. It grants nothing."},
     "jira_recent_days": {"pattern": "[1-9][0-9]{0,4}",
-                         "description": "The days `sd-status` looks back for Jira rows: it lists the assigned or "
-                                        "filed rows Jira updated inside them and counts the rest. Unset reads 30. "
-                                        "It grants nothing."},
+                         "description": "The days `sd-status` looks back for Jira rows: it lists the assigned or filed rows "
+                                        "Jira updated inside them and counts the rest. Unset reads 30. It grants nothing."},
     "status_companions": {"pattern": r"[~/][^=;,\x00]*=[~/][^=;,\x00]*(,[~/][^=;,\x00]*)*(;[~/][^=;,\x00]*=[~/][^=;,\x00]*(,[~/][^=;,\x00]*)*)*",
-                          "description": "Repos the status report shows beside the one it runs in, as "
-                                         "<repo>=<other>[,<other>], one entry per repo, `;` between them; "
-                                         "each repo as `sd db repo list` names it. Unset shows none. It "
-                                         "grants nothing."},
+                          "description": "Repos the status report shows beside the one it runs in, as <repo>=<other>[,<other>], "
+                                         "one entry per repo, `;` between them; each repo as `sd db repo list` names it. "
+                                         "Unset shows none. It grants nothing."},
     "privacy_patterns": {"pattern": r"[~/][^\x00]*",
                          "description": "The privacy-pattern file a pull request body is checked against, one "
                                         "extended regular expression per line. It grants nothing."},
@@ -403,6 +401,8 @@ CORE_CONFIG = {
                                                "rows to. Unset reads $SD_NOTION_EXPERIMENT_TASKS while no row exists. It grants nothing."},
     "ticket_guard": {"pattern": "on|off", "description": "on: no build or session starts an item whose open ticket another person holds, "
                      "and the hourly sync leaves that ticket. Unset reads off."},
+    "run_limit": {"pattern": "[1-9][0-9]{0,3}", "description": "How many builder runs may start in any 24 hours on all machines "
+                  "together, 1 to 9999; at the limit a new start waits. Unset is no limit. It grants nothing."},
     "preview": {"pattern": r"[1-9][0-9]*(,[1-9][0-9]*)*",
                 "description": "The preview items whose unfinished work is on for everyone, as item ids, comma-separated. "
                                "SD_PREVIEW adds ids for one process and removes none. Unset names none. It grants nothing."},
@@ -1099,7 +1099,7 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
 #: it is the consent to send private code out, and the work satellite holds the work repositories.
 FLEET_KEYS = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
               "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard",
-              "preview")
+              "run_limit", "preview")
 
 
 def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = False) -> Any:

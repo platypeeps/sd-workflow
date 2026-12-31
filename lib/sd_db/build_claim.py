@@ -109,7 +109,7 @@ from .build_base import (
 )
 from .build_closed import closed_with, refuse_short
 from .build_lane import landed, lane_holds, takes_ride
-from .build_paused import is_paused, paused_repos, stop_said
+from .build_paused import is_paused, limit_said, paused_repos, stop_said
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
 from .errors import SdDbError
@@ -729,7 +729,7 @@ def room(connection, *, load: float | None, load_cap: float | None, interactive:
     machine = cap - len(builds) - len(drafts) - len(others)
     if not why and isinstance(load, (int, float)) and isinstance(load_cap, (int, float)):
         why = over_load(load, load_cap)
-    why = why or rate_hold(connection)
+    why = why or rate_hold(connection) or limit_said(connection)
     if not why and machine <= 0:
         why = f"{cap - machine} builders run already; the cap is {cap}"
     return {"machine": 0 if why else machine, "used": used, "held": held, "why": why}

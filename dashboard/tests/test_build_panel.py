@@ -2109,7 +2109,7 @@ class AutoPickup(Fixture):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
         self.assertEqual(state, {"on": False, "value": None, "since": None, "who": None, "reason": None, "paused": {},
-                                 "paused_value": None, "stop": None, "lifted": [], "error": ""}, "no end and no next 09:00")
+                                 "paused_value": None, "stop": None, "limit": "", "lifted": [], "error": ""}, "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
         self.assertEqual({k: build.pickup_state(self.connection)[k] for k in ("who", "reason")},
@@ -2141,6 +2141,12 @@ class AutoPickup(Fixture):
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": held["paused_value"], "repo": "*"})
         self.assertEqual((status, body["paused"], len(self.kicks)), (200, {}, kicks + 1), body)
         self.assertIsNone(builds.panel(self.connection, now=clock())["pickup"]["stop"])
+
+    def test_the_panel_names_the_run_limit(self):
+        """sd:16528: a limit that does not read holds new builds too, and says so."""
+        self.assertEqual(builds.panel(self.connection, now=clock())["pickup"]["limit"], "")
+        record_state(self.connection, "setting", key="sd.run_limit", body={"value": "many"})
+        self.assertIn("sd.run_limit does not read", builds.panel(self.connection, now=clock())["pickup"]["limit"])
 
     def test_a_stop_posts_whether_what_runs_ends(self):
         """sd:16550: `now` upgrades the stop and names the press; it is a boolean, for the stop of every build alone."""
