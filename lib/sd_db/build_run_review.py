@@ -765,20 +765,40 @@ class ReviewSteps:
         """The lines the fix changed since `since` together with every line the branch changes from its fork:
         a blocker on either is the change's own, whichever round introduced it (pack sd:9769). The fix is
         measured from `since` with the fork merged in, so a line a merge of the base brought is not the fix's
-        (sd:16471); a conflict keeps the branch's side there, so dropping it is. None when either delta, the
-        fork or that merge does not read; a path either marks whole stays whole."""
+        (sd:16471); a conflict keeps the branch's side there, so dropping it is. A file whose edit main made too
+        is in neither, and is the branch's, whole (`matched`, sd:16566). None when a delta, the fork, a merge or
+        the branch's commits do not read; a path either marks whole stays whole."""
         try:
             fork = _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head], env=self.env).strip()
-            merged = _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
-                            "-X", "ours", since, fork], env=self.env).strip()
+            merged = self.with_fork(since, fork)
+            deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (merged, fork)]
+            if not fork or any(delta is None for delta in deltas):
+                return None
+            fix, branch = deltas[0] or {}, deltas[1] or {}
+            matched = self.matched(fork, head, fix.keys() | branch.keys())
         except Unread:
             return None
-        deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (merged, fork)]
-        if not fork or any(delta is None for delta in deltas):
-            return None
-        fix, branch = deltas[0] or {}, deltas[1] or {}
         return {path: set() if (path in fix and not fix[path]) or (path in branch and not branch[path])
-                else fix.get(path, set()) | branch.get(path, set()) for path in fix.keys() | branch.keys()}
+                else fix.get(path, set()) | branch.get(path, set()) for path in fix.keys() | branch.keys() | matched}
+
+    def with_fork(self, commit: str, fork: str) -> str:
+        """The tree of `commit` with `fork` merged in, a conflict on `commit`'s side; `Unread` when git makes none."""
+        return _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
+                      "-X", "ours", commit, fork], env=self.env).strip()
+
+    def matched(self, fork: str, head: str, known: Collection[str]) -> set[str]:
+        """The paths past `known` where `head` still holds an edit one of the branch's own commits made, as that
+        commit with `fork` merged in reads the same there: main made the edit too, so no diff shows it. An edit
+        the branch dropped for main's reads otherwise, and is main's (sd:16566)."""
+        def names(*args: str) -> set[str]:
+            return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--root", "--no-commit-id",
+                                           "--name-only", "-z", "--no-renames", *args], env=self.env).split("\0")))
+        found: set[str] = set()
+        for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--no-merges", head, f"^{fork}"],
+                            env=self.env).split():
+            if paths := names(commit) - found - set(known):
+                found |= paths - names(self.with_fork(commit, fork), head)
+        return found
 
     def file_follow_up(self, row: dict, head: str, *, rebut: bool = True, past_cap: bool = False) -> None:
         """One deferred blocker as a follow-up item, its note and its rebuttal, in one transaction (pack sd:9769).
