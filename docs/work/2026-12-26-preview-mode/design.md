@@ -353,7 +353,7 @@ A live count for one train is a later slice, and only if the first team train ne
 - [ ] The item's page shows each of the three size states for a fixture at 1,999, 2,000 and 8,000 lines.
 - [ ] A slice enqueued with `--associate-only` merges, and `sd task show 15925` still reads open.
 - [ ] After Turn on for everyone and one restart, the live server serves the page with the variable unset.
-- [ ] `git grep preview_on` finds no call that names 15925 after the last slice.
+- [x] `git grep preview_on` finds no call that names 15925 after the last slice.
 - [ ] For a repository whose `policy.mode` is `org`, the item's page offers no Turn on for everyone, and the size check names the pull requests that wait.
 - [ ] `make check` exits 0 at each slice's head.
 

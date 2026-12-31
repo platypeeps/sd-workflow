@@ -1,6 +1,6 @@
 {
   "prefix": "machines",
-  "interface": 1,
+  "interface": 2,
   "name": "Machines",
   "description": "Whether your machines are well: the hub and its satellites, one machine's findings by area, the outside services you depend on, and the Claude sessions here.",
   "dashboard": {"pages": "pages"}

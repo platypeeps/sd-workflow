@@ -1,6 +1,6 @@
 {
   "prefix": "sessions",
-  "interface": 1,
+  "interface": 2,
   "name": "Sessions",
   "description": "Fix, Run and Adopt: each starts a Claude session in herdr on a task, a report, a Today row or a skill.",
   "dashboard": {"pages": "pages"}

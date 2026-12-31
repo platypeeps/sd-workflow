@@ -1,6 +1,6 @@
 {
   "prefix": "project",
-  "interface": 1,
+  "interface": 2,
   "name": "Experiments",
   "description": "Experiments on a task's Details: projects the task into the team experiments database in Notion.",
   "dashboard": {"pages": "pages"}

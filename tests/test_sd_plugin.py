@@ -307,6 +307,17 @@ class InterfaceTests(PluginFixture):
                 self.assertIn("docs/plugins.md, Interface versions", err)
                 self.assertIn(said, err)
 
+    def test_a_plugin_on_interface_1_registers_with_a_warning(self) -> None:
+        """sd:16369: 1 still loads, by the pack's own versions: `sd_dashboard.research_slides` is replaced, not removed."""
+        code, err = self.added(self.plugin(interface=1))
+        self.assertEqual(code, 0)
+        self.assertIn("written for interface 1 and this pack is at interface 2, which still serves it", err)
+
+    def test_each_built_in_names_the_packs_interface(self) -> None:
+        for manifest in sorted((SD.parents[1] / "plugins").glob("*/sd-plugin.json")):
+            with self.subTest(plugin=manifest.parent.name):
+                self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["interface"], PACK.INTERFACE)
+
     def test_an_interface_the_pack_dropped_refuses_and_names_the_guide(self) -> None:
         self.serves(2, 2)
         code, _ = self.added(self.plugin())
@@ -2334,7 +2345,7 @@ class LifecycleTests(PluginFixture):
         self.work = self.tmp / "work"
         self.git("clone", "--quiet", str(self.tmp / "origin.git"), str(self.work), cwd=self.tmp)
         for name, prefix in (("alpha", "aa"), ("beta", "bb")):
-            self.manifest(self.work / name, {"prefix": prefix, "interface": 1,
+            self.manifest(self.work / name, {"prefix": prefix, "interface": PACK.INTERFACE,
                                              "config": ConfigTests.DECLARED})
         self.push("two plugins")
         self.checkout = self.tmp / "plugins"

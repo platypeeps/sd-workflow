@@ -1,6 +1,6 @@
 {
   "prefix": "designs",
-  "interface": 1,
+  "interface": 2,
   "name": "Designs",
   "description": "The drawn pages of your design checkout, with their screenshots, and the product briefs with no page yet.",
   "dashboard": {"pages": "pages"}
