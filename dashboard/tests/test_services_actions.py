@@ -11,6 +11,7 @@ from sd_dashboard import health_collectors, health_screen, management_screen, ru
 from sd_dashboard.runtime import LABEL as DASHBOARD_LABEL
 from sd_db import services
 
+from .support import with_built_ins
 from .test_v2_health import (
     BRANCHES,
     CHECKOUT,
@@ -193,6 +194,7 @@ class HealthServiceRows(ServicesActions):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.listening.RequestHandlerClass.ports_backend = staticmethod(ports_snapshot)
         for name, value in (("disk_scan", scan_of(DISK)), ("branch_scan", scan_of(BRANCHES)),
                             ("doctor_scan", lambda **_: CLEAN_DOCTOR)):
@@ -206,7 +208,7 @@ class HealthServiceRows(ServicesActions):
         self.addCleanup(health_screen._SCANS.clear)
 
     def rows(self):
-        status, _, body = self.request("/api/health", headers={"Cookie": self.cookie})
+        status, _, body = self.request("/api/machines", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         area = next(area for area in json.loads(body)["areas"] if area["id"] == "svc")
         self.assertEqual(area["error"], "")

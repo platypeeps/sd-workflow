@@ -169,6 +169,20 @@ class TaskCLI(unittest.TestCase):
         designation = json.loads(state["item"]["fields"])["experiments"]
         self.assertEqual((designation["as"], designation["of"]), ("task", first))
 
+    def test_off_experiments_the_designation_is_refused_and_nothing_is_written(self):
+        """sd:16364: exit 2, one line that names the part and where to turn it on; another edit still lands."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "An experiment", "--json").stdout)["item"]["id"]
+        config = self.home / "off/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"plugins_off": ["project"]}', encoding="utf-8")
+        env = {**self.environment, "XDG_CONFIG_HOME": str(self.home / "off")}
+        before = self.call("task", "show", item, "--json").stdout
+        refused = self.call("task", "edit", item, "--experiment", "yes", code=2, env=env)
+        self.assertEqual((refused.stdout, refused.stderr), ("", "sd: Experiments is off on this machine, so nothing was "
+                                                            "written: turn it on in Settings, Plugins\n"))
+        self.assertEqual(self.call("task", "show", item, "--json").stdout, before)
+        self.call("task", "edit", item, "--priority", 1, env=env)
+
     def test_task_lifecycle_outside_checkout_and_stale_edit(self):
         state = json.loads(self.call("task", "add", "--priority", "3", "Check the workflow", "--json").stdout)
         item = state["item"]["id"]
