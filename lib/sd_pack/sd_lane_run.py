@@ -193,14 +193,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                     entry, token = next_claim(queue, environ, deadline, answer)
                     if entry is None:
                         break
-                    train = start_train(entry, queue, gate, environ, gates, deadline)
-                    if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
-                        gates.append(train)  # held before it starts: a TERM in its start ends it
-                        train.start()
-                    for made in speculate(entry, queue, gate, gates, deadline):
-                        gates.append(made)  # held before it starts: a TERM in its start ends it
-                        made.start()
-                    row, stopped = run_entry(root, queue, entry, token, environ, ship, note or default_note, deadline)
+                    row, stopped = run_beside(root, queue, entry, token, environ, ship, note or default_note, deadline,
+                                              gate, gates)
                     if row is not None:
                         ran.append(row)
                     if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
@@ -503,6 +497,25 @@ def remaining(deadline: float, cap: float) -> float:
     """The seconds from `clock` to `deadline`, from 0 to `cap`: NaN, a past deadline or an unknown clock is 0."""
     left = deadline - clock()
     return min(float(cap), left) if left > 0 else 0.0
+
+
+def run_beside(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str, environ: dict[str, str],
+               ship: Ship, note: Note, deadline: float, gate: Gate, gates: list[SpeculativeGate]
+               ) -> tuple[dict[str, Any] | None, str | None]:
+    """`run_entry`, with its train's gate and the next entries' gates started beside it and added to `gates`.
+
+    One gate slot stays free of them until the entry ends, so its own gate finds one (sd:16560).
+    """
+    import sd_slot_pool  # noqa: PLC0415 -- only the runner reads it
+    with sd_slot_pool.entry_runs(environ):
+        train = start_train(entry, queue, gate, environ, gates, deadline)
+        if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
+            gates.append(train)  # held before it starts: a TERM in its start ends it
+            train.start()
+        for made in speculate(entry, queue, gate, gates, deadline):
+            gates.append(made)  # held before it starts: a TERM in its start ends it
+            made.start()
+        return run_entry(root, queue, entry, token, environ, ship, note, deadline)
 
 
 def run_entry(root: pathlib.Path, queue: Queue, entry: dict[str, Any], token: str, environ: dict[str, str],

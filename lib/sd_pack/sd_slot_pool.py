@@ -15,18 +15,24 @@ slot taken or given back.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 import pathlib
 import socket
 import sys
 import threading
 import time
-from typing import Any, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 # The pool's primitives live in `sd_gate_slots`, which stays stdlib only; one definition for both pools.
 from sd_gate_slots import (  # noqa: F401 - re-exported for `sd_review_slots`
+    SPECULATIVE_VARIABLE,
     as_time,
     claim_slot,
+    directory,
     keep_taken_slot,
+    lane_gates,
     open_slot_files,
     read_holders,
     try_lock,
@@ -41,6 +47,64 @@ MIRROR_SECONDS = 2.0
 MIRROR_PREFIX = "slots:"
 #: The variables that point a pool at a private directory; such a pool is not the machine's, and mirrors nothing.
 PRIVATE = ("SD_GATE_SLOTS_DIR", "SD_REVIEW_SLOTS_DIR")
+
+
+# -- one slot free of speculation (sd:16560) ----------------------------------------------------------------------
+# Two speculative gates started before the claimed entry's prepare queued. They held both slots through its review,
+# and its own gate waited.
+
+#: In the gate's slot folder; every lane whose claimed entry runs holds it shared, and the kernel drops a dead one's.
+ENTRY_LOCK = "entry.lock"
+
+
+@contextlib.contextmanager
+def entry_runs(environ: Mapping[str, str]) -> Iterator[None]:
+    """Keep one gate slot free of speculation while a lane's claimed entry runs.
+
+    A lock that cannot be opened reserves nothing, with a warning: no lane run fails for the want of load control.
+    """
+    path, fd = directory(environ) / ENTRY_LOCK, None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    except OSError as error:
+        sys.stderr.write(f"warning: cannot hold {path} ({error}); no slot stays free of speculation\n")
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def entry_running(where: pathlib.Path) -> bool:
+    """Whether a lane holds `ENTRY_LOCK` in `where`; one that cannot be opened reserves nothing."""
+    try:
+        fd = os.open(where / ENTRY_LOCK, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        return not try_lock(fd)
+    finally:
+        os.close(fd)
+
+
+def speculation_hold(slots: int, environ: Mapping[str, str],
+                     room: Callable[[str, list[str]], str]) -> Callable[[str, list[str]], str]:
+    """`room`, a gate's own admission check, behind the free slot's rule when `environ` marks the gate speculative.
+
+    The queue asks its head alone, under its one lock, so no two speculative gates pass on one count.
+    """
+    if environ.get(SPECULATIVE_VARIABLE) != "1":
+        return room
+    where = directory(environ)
+
+    def spare_slot_room(head: str, holding: list[str]) -> str:
+        speculating = sum(gate.get("speculative") is True for gate in lane_gates(where, []))
+        if speculating + 1 >= slots and entry_running(where):
+            return "one slot stays free of speculation while a lane's entry runs"
+        return room(head, holding)
+    return spare_slot_room
 
 
 # -- the mirror ---------------------------------------------------------------------------------------------------

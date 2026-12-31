@@ -12,6 +12,7 @@ and only when the load rule holds. These tests run the real file.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import io
 import json
@@ -36,6 +37,7 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
+import sd_slot_pool  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
 
@@ -668,6 +670,46 @@ class LoadRule(unittest.TestCase):
         rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
         spec = self.queue.enter("speculative", "/", wall=self.wall, speculative=True)
         self.assertEqual(self.admit(spec, rule)[0], 0)
+
+    def slots(self, count: int):
+        """`count` slots' descriptors and their lane markers', open until the test ends."""
+        files = [*sd_gate_slots.open_slot_files(self.where, count),
+                 *sd_gate_slots.open_markers(self.where, count, io.StringIO())]
+        for file in files:
+            self.addCleanup(file.close)
+        fds = [file.fileno() for file in files]
+        return fds[:count], fds[count:]
+
+    def test_speculation_leaves_one_slot_free_only_while_an_entry_runs(self):
+        """sd:16560. At a cap of 1 none runs beside an entry; at 3, two do. The entry's end frees the last slot."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        environ = {sd_gate_slots.DIRECTORY_VARIABLE: str(self.where), sd_gate_slots.SPECULATIVE_VARIABLE: "1"}
+        for cap in (1, 2, 3):
+            with self.subTest(cap=cap):
+                pools = [self.slots(cap) for _ in range(cap)]
+                tickets = [self.queue.enter(f"speculative {n}", "/", wall=self.wall, lane=True, speculative=True)
+                           for n in range(cap)]
+                room = sd_slot_pool.speculation_hold(cap, environ, lambda _head, _holding: "")
+                def admit(n, pools=pools, tickets=tickets, room=room):
+                    fds, markers = pools[n]
+                    return self.queue.admit(tickets[n], fds, rule, markers=markers, wall=self.wall, room=room)
+                with sd_slot_pool.entry_runs(environ):
+                    self.assertEqual([admit(n)[0] for n in range(cap - 1)], list(range(cap - 1)))
+                    taken, reason = admit(cap - 1)
+                    self.assertIsNone(taken)
+                    self.assertIn("one slot stays free of speculation", reason)
+                self.assertEqual(admit(cap - 1)[0], cap - 1)
+                for fds, markers in pools:
+                    for fd in (*fds, *markers):
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def test_an_entry_lock_that_cannot_be_opened_reserves_nothing_and_says_so(self):
+        """sd:16560. The reserve is load control: no lane run fails for the want of it."""
+        (self.where / sd_slot_pool.ENTRY_LOCK).mkdir()
+        with contextlib.redirect_stderr(io.StringIO()) as said, \
+                sd_slot_pool.entry_runs({sd_gate_slots.DIRECTORY_VARIABLE: str(self.where)}):
+            self.assertFalse(sd_slot_pool.entry_running(self.where))
+        self.assertIn("no slot stays free of speculation", said.getvalue())
 
     def test_acquire_queues_as_speculative_only_when_the_variable_says_so(self):
         seen = []

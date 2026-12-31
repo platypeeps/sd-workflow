@@ -34,6 +34,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
 sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
+import sd_gate_slots  # noqa: E402
 import sd_lane  # noqa: E402
 from sd_db.retention import LANE_LOG  # noqa: E402
 from sd_db.testing.family import patch_family  # noqa: E402
@@ -3645,6 +3646,34 @@ class Speculation(Trees):
         self.assertEqual(git(self.repo, "rev-parse", f"{head}^{{tree}}"),
                          self.caught_up(git(self.second, "rev-parse", "HEAD"), "origin/main"))
         self.assertTrue(self.seen["gate ran while entry 1 shipped"])
+
+    def test_two_speculative_gates_leave_a_slot_for_the_running_entry(self) -> None:
+        """sd:16560. Two speculative gates took both slots while entry 1 was in review, and its own gate waited."""
+        check = sd_lib.sibling("sd_check_under_test", "sd-check")
+        self.environ[sd_gate_slots.DIRECTORY_VARIABLE] = str(self.tmp / "slots")  # never the machine's own
+        slots = {**self.environ, "SD_GATE_SLOTS": "2", "SD_GATE_LOAD_MAX": "0", "SD_GATE_SETTLE_SECONDS": "0"}
+        speculative = {**slots, sd_gate_slots.SPECULATIVE_VARIABLE: "1"}
+        taken: dict[str, Any] = {}
+
+        def take(name: str, environ: dict[str, str]) -> None:
+            taken[name], _report = check.take_slot(environ, 1)  # as the gate's own `sd-check` waits, one second here
+            if taken[name] is not None:
+                self.addCleanup(taken[name].release)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare" and argv[argv.index("--item") + 1] == "1":
+                with contextlib.redirect_stderr(io.StringIO()):
+                    for name, environ in (("next", speculative), ("after next", speculative), ("own gate", slots)):
+                        take(name, environ)
+            return self.ship(argv, log)
+        self.queue_both()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual({name: slot is not None for name, slot in taken.items()},
+                         {"next": True, "after next": False, "own gate": True})
+        taken["own gate"].release()
+        with contextlib.redirect_stderr(io.StringIO()):
+            take("after next", speculative)
+        self.assertIsNotNone(taken["after next"], "the reserve ends with the entry")
 
     def test_the_next_prepare_starts_after_the_speculative_gate_ends(self) -> None:
         self.queue_both()

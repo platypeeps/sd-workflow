@@ -262,6 +262,9 @@ The review that cleared is kept (sd:2721) and serves the next prepare. A
 speculative gate still waiting at the run's deadline is cancelled. A
 speculative gate's slot ticket queues behind every other waiter, so it no
 longer stands ahead of the claimed entry's prepare (sd:13046).
+Two of them admitted before that prepare queued still held both slots
+through the entry's review, so while an entry runs one slot stays free of
+speculation (`sd_slot_pool.entry_runs`, sd:16560).
 
 The verbs live in the `sd_lane_*` modules beside this one, split by verb (pack sd:11310);
 this module keeps the command line and imports each name its callers read.
