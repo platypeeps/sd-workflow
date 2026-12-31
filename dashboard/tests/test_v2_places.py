@@ -1433,6 +1433,14 @@ R.det = ELS.details.html || ''; R.reg = REG.map(c => c.id); R.obj = (C.get('r{n}
             for command in ("report.ack", "report.resolve", "report.show", "report.log", "report.task", "report.fix", "report-job.retry"):
                 self.assertIn(command, r["reg"], place)
 
+    def test_off_jobs_a_reports_details_link_no_jobs_page(self):
+        """sd:16360: the area keeps its reports with their commands; "Open on Jobs" would open a 404."""
+        body = self.BRIEF_CLICK + f"await go('#view=reports'); clickRow('r{self.alarm}'); await flush(); R.det = ELS.details.html || ''; R.reg = REG.map(c => c.id);"
+        r = self.run_page(body, self.docs("hoa"), place="hoa", before="window.SHELL_PAGES = { Briefs: '/briefs', Decide: '/decide', Tickets: '/issues' };")["R"]
+        self.assertIn(f"Database report #{self.alarm} · ", r["det"])
+        self.assertNotIn("/jobs", r["det"])
+        self.assertIn("report.ack", r["reg"])
+
     def test_a_reports_run_now_is_its_own_beside_hoas_source_jobs(self):
         # sd:5636: HOA's source rows are 'job' objects with HOA's own Run now (hoa.js, jobs.retry); a report's job is another
         # type, so neither page's Run now runs on the other's object, and a report's posts its job's retry route.
@@ -2239,7 +2247,7 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
     def off_line(self, *off):
         """The Overview's line of links, as an area page shows it with these built-in plugins off."""
         [line] = re.findall(r'<p class="note" id="lists".*?</p>', PLACE_HTML)
-        pages = {name: "/x" for name in ("Tasks", "Briefs", "Decide", "Tickets") if name not in off}
+        pages = {name: "/x" for name in ("Tasks", "Briefs", "Decide", "Jobs", "Tickets") if name not in off}
         return self.run_script(STAND_IN + MARKUP_JS + f"""
 window.SHELL_PAGES = {json.dumps(pages)};
 document.body.dataset.place = 'acme'; document.documentElement = {{ hasAttribute: () => false }};
@@ -2266,6 +2274,11 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         self.assertEqual(self.off_line("Decide"), "Tasks, Briefs, Reports and Tickets.")
         self.assertEqual(self.off_line("Briefs", "Decide"), "Tasks, Reports and Tickets.")
         self.assertEqual(self.off_line("Briefs", "Decide", "Tickets"), "Tasks and Reports.")
+        # sd:16360: Reports is the Jobs plugin's.
+        self.assertEqual(self.off_line("Jobs"), "Tasks, Ideas, Followups, Briefs and Tickets.")
+        self.assertEqual(self.off_line("Jobs", "Tickets"), "Tasks, Ideas, Followups and Briefs.")
+        self.assertEqual(self.off_line("Briefs", "Decide", "Jobs"), "Tasks and Tickets.")
+        self.assertEqual(self.off_line("Briefs", "Decide", "Jobs", "Tickets"), "Tasks.")
 
     def test_a_realm_place_names_the_page_and_points_each_view_at_its_route(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])

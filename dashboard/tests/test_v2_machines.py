@@ -55,10 +55,10 @@ class TheSwitch(BrowserSession):
             with self.subTest(path=path):
                 self.assertEqual(self.post(path, {})[0], 404)
 
-    def test_off_the_reads_jobs_and_the_github_plugin_draw_still_answer(self):
-        """Jobs' Schedules and the GitHub plugin's Repos and Checkouts read these, so they are the core's."""
+    def test_off_the_reads_the_github_plugin_draws_still_answer(self):
+        """The GitHub plugin's Repos and Checkouts read these, and Jobs the summary, so they are the core's."""
         self.off()
-        for path in ("/api/health/summary", "/api/health/jobs", "/api/health/checkouts", "/api/management"):
+        for path in ("/api/health/summary", "/api/health/checkouts", "/api/management"):
             with self.subTest(path=path):
                 self.assertEqual(self.get(path), 200)
         for path in ("/api/health/cleanup", "/api/repos/land", "/api/repos/standard"):

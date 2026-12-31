@@ -1,8 +1,8 @@
 // Reports (sd:2121): the design source's products/system/designs/v2/reports.js at 7f50ad4, ported. Each change from the
-// reference is marked "build:". The rows are /api/reports (reports_screen.document), never sample data: the newest 200
+// reference is marked "build:". The rows are /api/jobs (reports_screen.document), never sample data: the newest 200
 // database reports, the scheduled jobs, each job's run cadence from its log, and the job families the dashboard.report_families setting row names.
 // A command that executes posts to a route server.action_route answers, and its toast comes after the write lands.
-// The page reads /api/reports through the shell's reader (read.js, sd:2487), which holds the generation, retirement and
+// The page reads /api/jobs through the shell's reader (read.js, sd:2487), which holds the generation, retirement and
 // failure rules; Acknowledge's Undo posts the reopen route with the revision the acknowledge answered (sd:2395).
 // A report's Details and commands are report-details.js's (sd:5636), which the area pages' Reports views draw too.
 // The list is the Reports view of Jobs (sd:15977), beside the views of health.js and cadence.js. The badge and the head's
@@ -13,7 +13,7 @@ const RD = window.reportDetails, { G, I, dayName, glyphClass } = RD;
 const byId = id => document.getElementById(id);
 const on = () => window.shell.view.current() === 'reports';
 
-// ---------- Data (build): /api/reports, read through shell.read on load and after each write ----------
+// ---------- Data (build): /api/jobs, read through shell.read on load and after each write ----------
 let M = null, DOC = null, READ = '', DAYS = [], ROWS = [], JOBS = {}, CAD = {}, FAMILIES = [], FAM_OF = {}, byJob = {};
 // build: the document's sources say which reads failed; a failed one renders as unknown with its reason, never as empty.
 const why = s => DOC?.sources?.[s] || '';
@@ -78,7 +78,7 @@ function pageState() {
   if (failed.length) parts.push(`Not read: ${failed.join(', ')}.`);
   if (fam.state === 'missing') parts.push('No family list: set dashboard.report_families on Settings, under Dashboard.');
   else if (fam.problems?.length) parts.push(`${fam.source}: ${fam.problems.join('; ')}.`);
-  return parts.length ? { kind: 'partial', text: parts.join(' '), source: `/api/reports · ${READ.slice(0, 16).replace('T', ' ')} UTC` } : null;
+  return parts.length ? { kind: 'partial', text: parts.join(' '), source: `/api/jobs · ${READ.slice(0, 16).replace('T', ' ')} UTC` } : null;
 }
 
 // Filters.
@@ -283,7 +283,7 @@ async function write(path, body) {
 document.addEventListener('shell:open', e => { if (ROWS.some(r => r.id === e.detail)) { if (!on()) window.shell.view.show('reports'); select(e.detail, true); } });
 document.addEventListener('shell:picked', e => { picks = new Set(e.detail); tbody.querySelectorAll('tr[data-id]').forEach(tr => tr.toggleAttribute('data-picked', picks.has(tr.dataset.id))); });
 
-// ---------- Start (build: read /api/reports through shell.read, then draw; again after each write) ----------
+// ---------- Start (build: read /api/jobs through shell.read, then draw; again after each write) ----------
 let started = false, asked = '';
 // The reports this page drew: the reader's settle selects among them, never a report a filter hides.
 const onPage = () => shown.slice((L.page - 1) * L.size, L.page * L.size).map(r => r.id);
@@ -308,7 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // The Schedules view's own jobs are type 'job' too (health.js), with other commands.
   D = RD.attach({ details, model: () => M, write, load, job: 'report-job' });
   reader = window.shell.read({
-    source: '/api/reports', what: 'the reports, jobs and job logs',
+    source: '/api/jobs', what: 'the reports, jobs and job logs',
     adopt: doc => { absorb(doc); return { objects: D.objects(), state: pageState() }; },
     // Nothing from the last reading stays on screen: rows, jobs, cadence, lamps and the observed time.
     clear: err => {
