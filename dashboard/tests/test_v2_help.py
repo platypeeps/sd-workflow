@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from unittest.mock import patch
 
 from sd_dashboard import help_screen, v2
 from sd_db import create_item, workflow
+from sd_db.paths import git_env
 from support import NOW, ScreenCase
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import SHELL, STAND_IN
@@ -754,10 +756,15 @@ class ThePerPageFiles(ScreenCase):
         shutil.copytree(help_screen.PAGES, paths["PAGES"])
         shutil.copytree(help_screen.PARTS.parent, root / "docs", ignore=shutil.ignore_patterns("work", "fleet", "design", "images", "dashboard"))
         shutil.copy(help_screen.HELP, paths["HELP"])
+        # A commit hook exports its index: the fixture's git must not write it.
+        index = Path(self.tmp.name) / "operator-index"
+        hook = patch.dict(os.environ, {"GIT_INDEX_FILE": str(index)})
+        hook.start()
+        self.addCleanup(hook.stop)
 
         def git(*args):
             done = subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", *args],
-                                  capture_output=True, text=True, check=False, timeout=60)
+                                  capture_output=True, text=True, check=False, timeout=60, env=git_env())
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
         git("init", "-q", "-b", "main")
@@ -772,6 +779,7 @@ class ThePerPageFiles(ScreenCase):
             git("add", ".")
             git("commit", "-q", "-m", name)
         git("merge", "-q", "--no-edit", "Alpha")
+        self.assertFalse(index.exists(), "the fixture wrote the operator's index")
         with patch.multiple(help_screen, **paths):
             after = help_screen.text()
         self.assertIn("\n- Alpha, at `/alpha`: é <b>.\n- Beta, at `/beta`: é <b>.\n\n## Item kinds", after)
