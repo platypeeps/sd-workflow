@@ -209,6 +209,7 @@ class Claim(Case):
         set_setting(self.db, "sd.run_limit", "1")
         self.queued()
         run = self.claim(available=build.room(self.db, load=1.0, load_cap=40.0, interactive=[]))
+        build.register(self.db, run["id"], pid=4242, pgid=4242, start=None)
         self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = created_at WHERE id = ?", (run["id"],))
         _, held = self.queued()
         self.assertIsNone(self.claim(available=build.room(self.db, load=1.0, load_cap=40.0, interactive=[])))

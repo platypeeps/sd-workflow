@@ -6709,6 +6709,7 @@ class Hosts(Case):
     def test_the_run_limit_holds_the_next_start_until_the_window_has_room(self):
         """sd:16528: a loop of builds that each fail at once spent on, as every cap counts what runs at one time."""
         old, recent = self.running(self.item()), self.satellite_run()
+        build.register(self.db, recent["id"], pid=4243, pgid=4243, start=START)
         waits, ready = self.item(), self.item(repo=B)
         self.aged(old, 23)
         self.aged(recent, 1)
@@ -6749,6 +6750,18 @@ class Hosts(Case):
         self.assertTrue(build.limit_said(self.db))
         self.db.execute("UPDATE runner_run SET start_step = 'cleaning', step = 'cleaning' WHERE id = ?", (run["id"],))
         self.assertEqual(build.limit_said(self.db), "")
+
+    def test_waiting_runs_of_two_hosts_keep_their_order_under_the_run_limit(self):
+        """sd:16528 review: each host's tick stamps its own waiting run; ordered by that stamp, each host let the
+        other go first, and neither started."""
+        first, second = self.running(self.item()), self.satellite_run()
+        self.db.execute("UPDATE runner_run SET supervisor_pid = NULL")
+        set_setting(self.db, "sd.run_limit", "1")
+        for _ in range(2):
+            self.db.execute("UPDATE runner_run SET created_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (second["id"],))
+            self.assertEqual(build.hold_unstarted(self.db, HUB), set())
+            self.assertEqual(build.hold_unstarted(self.db, WORK), {second["id"]})
+        self.assertEqual(build.run(self.db, first["id"])["outcome"], None)
 
     def test_a_satellite_at_the_run_limit_refuses_no_press_and_is_not_stuck(self):
         """sd:16528: its beats name the limit for hours; read as a stuck dispatcher, the hub blocked its queued rows."""

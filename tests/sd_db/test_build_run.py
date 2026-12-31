@@ -10912,10 +10912,34 @@ class Tick(Case):
             self.assertIn("new builder runs wait: the limit of 1 in 24 hours", again["why"])
             said = build.limit_said(self.db)  # the Queue's read: the held retry goes first, once the lost run ages out
             self.assertTrue(said.endswith(f"not before {(now + timedelta(hours=23)).isoformat()}"), said)
-        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (old, first))
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id IN (?, ?)", (old, first, reaped["retry"]))
         self.db.commit()
         self.assertEqual((self.tick(probe=gone)["claimed"], self.spawned), ([], [reaped["retry"]]))
-        self.assertGreater(build.run(self.db, reaped["retry"])["created_at"], old)
+        self.assertGreater(build.run(self.db, reaped["retry"])["created_at"], old, "it counts from its start, not its last wait")
+
+    def test_a_retry_cancelled_before_it_starts_takes_no_room_under_the_run_limit(self):
+        """sd:16528 review: it started no builder, yet it counted for 24 hours: spawned to end itself, or reaped."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old = "2020-01-01T00:00:00+00:00"
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (old, first))
+        self.db.execute("UPDATE runner_run SET cancel_requested = 'cancelled by operator' WHERE id = ?", (reaped["retry"],))
+        self.db.commit()
+        self.assertEqual(build.limit_said(self.db), "")
+        self.spawned.clear()
+        self.assertEqual((self.tick(probe=gone)["reaped"], self.spawned), ([], []))
+        self.db.execute("UPDATE runner_run SET heartbeat_at = ? WHERE id = ?", (old, reaped["retry"]))
+        self.db.commit()
+        self.assertEqual([row["outcome"] for row in self.tick(probe=gone)["reaped"]], ["cancelled"])
+        self.assertEqual(build.limit_said(self.db), "")
+        build.queue(self.db, [other], who="operator")
+        self.assertEqual(self.tick(probe=gone)["claimed"], self.spawned)
+        self.assertEqual(len(self.spawned), 1)
 
     def test_a_run_limit_lowered_below_what_runs_ends_nothing(self):
         """sd:16528: running builders finish; only the next start waits."""

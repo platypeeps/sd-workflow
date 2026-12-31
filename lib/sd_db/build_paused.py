@@ -117,8 +117,9 @@ RUN_LIMIT = "sd.run_limit"
 def _runs_of_day(connection) -> tuple[int, list] | None:
     """`sd.run_limit` and the runs it counts, oldest first, or None while it is unset (sd:16528); 0 for a value that
     does not read, so nothing starts. It counts each build, draft and teammate run of the last 24 hours, on every
-    host, but one that began past the merge, as that starts no builder. A run is `waiting` while no supervisor took it
-    up, and then counts whatever its age."""
+    host, but one that starts no builder: it began past the merge, or was cancelled or ended before a supervisor took
+    it up. A run is `waiting` until one does, and then counts whatever its age. The waiting ones come last, in the
+    order they were opened, as each host's tick moves `created_at` of its own."""
     from . import teammate  # noqa: PLC0415 -- it imports `build`
     try:
         value = read_settings(connection, [RUN_LIMIT]).get(RUN_LIMIT)
@@ -130,11 +131,12 @@ def _runs_of_day(connection) -> tuple[int, list] | None:
     lane = ", ".join("?" for _ in LANE_STEPS)
     rows = connection.execute(
         "SELECT id, created_at, waiting FROM (SELECT runner_run.id, runner_run.created_at, runner_run.rowid AS place, "
-        "runner_run.outcome IS NULL AND runner_run.released_at IS NULL AND runner_run.supervisor_pid IS NULL "
-        f"AND build.scope != ? AND COALESCE(runner_run.step, '') NOT IN ({lane}) AS waiting "
-        "FROM runner_run JOIN build ON build.id = runner_run.build "
+        "runner_run.outcome IS NULL AND runner_run.released_at IS NULL AND runner_run.cancel_requested IS NULL AS open, "
+        f"runner_run.supervisor_pid IS NULL AND build.scope != ? AND COALESCE(runner_run.step, '') NOT IN ({lane}) "
+        "AS waiting FROM runner_run JOIN build ON build.id = runner_run.build "
         f"WHERE build.scope IN (?, ?, ?) AND runner_run.start_step NOT IN ({lane})) "
-        "WHERE waiting OR created_at > ? ORDER BY created_at, place",
+        "WHERE CASE WHEN waiting THEN open ELSE created_at > ? END "
+        "ORDER BY waiting, CASE WHEN waiting THEN place ELSE created_at END",
         (teammate.SCOPE, *LANE_STEPS, SCOPE, DRAFT, teammate.SCOPE, *LANE_STEPS, since)).fetchall()
     return int(value) if re.fullmatch("[1-9][0-9]{0,3}", value) else 0, rows
 
@@ -148,9 +150,9 @@ def limit_said(connection) -> str:
     limit, rows = found
     if not limit:
         return f"{RUN_LIMITED}{RUN_LIMIT} does not read; set it to a number from 1 to 9999, or unset it"
-    # A held retry starts next, and its own `created_at` moves: the started runs say when, while they fill the limit.
+    # A held retry starts next, and its own `created_at` moves: the started runs say when, if there are any.
     started = [row for row in rows if not row["waiting"]]
-    room_at = datetime.fromisoformat((started if len(started) >= limit else rows)[-limit]["created_at"]) + timedelta(hours=24)
+    room_at = datetime.fromisoformat((started[-limit:] or rows)[0]["created_at"]) + timedelta(hours=24)
     return (f"{RUN_LIMITED}the limit of {limit} in 24 hours on all machines ({RUN_LIMIT}) is reached; "
             f"the next start is not before {room_at.isoformat(timespec='seconds')}")
 
@@ -175,26 +177,27 @@ def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
     One with a cancel is not, so the reap ends it. A stop that ends what runs is applied again here: a run may
     have left the lane's door, or been claimed, since the press (sd:16550).
 
-    Under a limit a held run's `created_at` moves too, as the limit counts a run from its start."""
+    Under a limit `created_at` of each unstarted run moves too, held or about to spawn, as the limit counts a run
+    from its start; and one with a cancel is held, as its supervisor would only end it, and count."""
     from . import draft  # noqa: PLC0415 -- it imports `build`
     if stop_said(connection) is None and _runs_of_day(connection) is None:
         return set()
     with transaction(connection):
         if now := paused_repos(connection)["paused"].get(EVERY, {}).get("now"):
             _end_running(connection, str(now))
-        held = [row for row in [*open_runs(connection, hosts), *draft.open_runs(connection, hosts)]
-                if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] not in LANE_STEPS]
+        held = unstarted = [row for row in [*open_runs(connection, hosts), *draft.open_runs(connection, hosts)]
+                            if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] not in LANE_STEPS]
         found = _runs_of_day(connection)
         if stop_said(connection) is None:
             limit, rows = found or (0, [])
             waiting = [row["id"] for row in rows if row["waiting"]]
             over = waiting[max(0, limit - (len(rows) - len(waiting))):]
-            held = [row for row in held if row["id"] in over]
-        stamp = clock()
-        connection.executemany("UPDATE runner_run SET heartbeat_at = ?, updated_at = ?, "
-                               "created_at = COALESCE(?, created_at) WHERE id = ? "
-                               "AND supervisor_pid IS NULL AND outcome IS NULL AND cancel_requested IS NULL",
-                               [(stamp, stamp, stamp if found else None, row["id"]) for row in held])
+            held = [row for row in unstarted if row["id"] in over or (found and row["cancel_requested"])]
+        stamp, still = clock(), "WHERE id = ? AND supervisor_pid IS NULL AND outcome IS NULL AND cancel_requested IS NULL"
+        connection.executemany(f"UPDATE runner_run SET heartbeat_at = ?, updated_at = ? {still}",
+                               [(stamp, stamp, row["id"]) for row in held])
+        if found:
+            connection.executemany(f"UPDATE runner_run SET created_at = ? {still}", [(stamp, row["id"]) for row in unstarted])
         return {row["id"] for row in held}
 
 

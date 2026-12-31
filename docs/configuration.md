@@ -449,7 +449,7 @@ The reserved `sd` namespace declares these settings:
   assigns to you the GitHub issue of an item in progress in a `file` repository. A row every machine reads; absence is off.
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
 - `sd.run_limit`: how many builder runs may start in any 24 hours on all machines together, 1 to 9999.
-  Each build run, its retry, each draft and each teammate run counts from its start; a Fix session writes no run and does not.
+  Each build run, its retry, each draft and each teammate run counts from its start; a Fix session writes no run and does not, nor does a run cancelled before it starts.
   At the limit a queued build or a retry waits and starts by itself once the window has room, auto-pickup queues nothing,
   a new teammate run is refused, and a running builder finishes. The Queue names the limit as the reason.
   The window is fixed at 24 hours. A row every machine reads; absence is no limit, and a value that does not read starts nothing.
