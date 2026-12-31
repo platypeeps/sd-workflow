@@ -1,6 +1,6 @@
 {
   "prefix": "issues",
-  "interface": 1,
+  "interface": 2,
   "name": "Tickets",
   "description": "The GitHub issues and Jira tickets that are yours, and the issues other people opened that no item carries yet.",
   "dashboard": {"pages": "pages"}

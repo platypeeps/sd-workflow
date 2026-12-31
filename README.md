@@ -216,7 +216,7 @@ The `system` repository holds one operator's machine tools. The pack looks for i
 | `local-agent-meter`, over `cswap` | Plan usage: the share of each provider's rate window | `lib/sd_db/meter.py`, `dashboard/sd_dashboard/usage_screen.py`, `dashboard/sd_dashboard/metrics_screen.py`, `dashboard/sd_dashboard/health_screen.py` | Optional |
 | `local-herdr` | Opens a Fix session in a terminal | `dashboard/sd_dashboard/fix_session.py`, `dashboard/sd_dashboard/active_sessions.py` | Optional |
 | `local-adversarial-gate` | Adversarial review of a brief or a piece | `dashboard/sd_dashboard/adversarial.py`, `lib/sd_pack/sd_writing.py` | Optional |
-| `local-mail-intake` | Mail threads, and the workspace-mcp client the plugins use | `dashboard/sd_dashboard/notes_screen.py`, `dashboard/sd_dashboard/runtime.py` | Optional |
+| `local-mail-intake` | Mail threads and research slides | `dashboard/sd_dashboard/notes_screen.py`, `dashboard/sd_dashboard/research_slides.py` | Optional |
 | `local-shared-upload` | Signs an upload link | `dashboard/sd_dashboard/upload_link.py` | Optional |
 
 To check a row, run `git grep -l <dependency>`.

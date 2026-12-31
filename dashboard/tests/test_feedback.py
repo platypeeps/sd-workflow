@@ -297,6 +297,7 @@ DRAWN: dict[str, list[tuple[str, str]] | str] = {
     "publish_drain.py": "reads a token for a run's environment and sends it nowhere",
     "realm_sweep.py": "reads a token for a run's environment and sends it nowhere",
     "sample_remote.py": "stands in for GitHub in the sample and names a token's rights in comments, never a token",
+    "research_slides.py": "holds no token",
     "auth.py": "refuses an address with a password in it",
     "contribution_screen.py": "leaves out an address with a password in it",
     "v2/github_routes.py": "counts secret-scanning alerts",

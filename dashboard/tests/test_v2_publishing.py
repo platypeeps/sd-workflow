@@ -1367,16 +1367,13 @@ esac
                 self.assertFalse(fnmatch.fnmatchcase(other, glob))
         self.assertIn("Never delete, move, trash or share a page or file", prompt)
 
-    def test_without_the_plugins_slides_module_only_a_drive_update_is_refused(self):
-        """sd:16369: the folder is the research plugin's to name. An older plugin holds no such module."""
+    def test_a_research_plugin_without_the_slides_module_still_updates_a_doc(self):
+        """sd:16369: a plugin on interface 1 may predate `sd_research_slides`; the pack's old copy names the folder."""
         del sys.modules["sd_research_slides"]
         self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")}))
-        with self.assertRaisesRegex(ValueError, "sd_research_slides ships with the research plugin"):
-            self.drive_request(file="1AbCdEf")
-        self.assertEqual((self.spawned, list((publish_drain.state_dir() / "runs").iterdir())), ([], []))
-        self.assertTrue((self.queue / "lab.plan.drive.json").is_file())
-        self.drive_request()  # a create needs no folder, and the refusal left the lock free
-        self.assertEqual(len(self.spawned), 1)
+        allowed, _ = self.drive_request(file="1AbCdEf")
+        folder = self.base / "home" / ".workspace-mcp" / "attachments"
+        self.assertIn(f"Write(/{folder}/sd-drain-plan-20261102T190000Z-*)", allowed)
 
     def test_a_drive_create_or_a_notion_write_gets_no_update_tools(self):
         for second, fields in enumerate(({}, {"file": ""}, {"file": "1AbCdEf", "action": "trash"})):

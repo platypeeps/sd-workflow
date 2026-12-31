@@ -1,6 +1,6 @@
 {
   "prefix": "jobs",
-  "interface": 1,
+  "interface": 2,
   "name": "Jobs",
   "description": "What runs on a schedule and what it said: each job with its last result, the reports to acknowledge, and the briefs that are late.",
   "dashboard": {"pages": "pages"}

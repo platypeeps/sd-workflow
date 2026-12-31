@@ -1,6 +1,6 @@
 {
   "prefix": "decide",
-  "interface": 1,
+  "interface": 2,
   "name": "Decide",
   "description": "What waits on your ruling: open questions, review batches to score, ideas and followups, one page.",
   "dashboard": {"pages": "pages"}

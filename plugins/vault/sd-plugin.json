@@ -1,6 +1,6 @@
 {
   "prefix": "vault",
-  "interface": 1,
+  "interface": 2,
   "name": "Vault",
   "description": "Your vault's books, articles, courses and videos as one list, and on Notes each day's daily note and the vault's areas.",
   "dashboard": {"pages": "pages"}
