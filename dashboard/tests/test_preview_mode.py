@@ -896,6 +896,10 @@ class TheSize(PreviewCase):
         work = self.tree("one", 20)
         (work / "kept").write_text("kept by one\n")
         (work / "pixel.bin").write_bytes(bytes(range(256)))
+        (work / "one é.txt").chmod(0o755)
+        small = {f"small-{number}": "a\nb\n" for number in range(10)}
+        for name, text in small.items():
+            (work / name).write_text(text)
         self.git("add", ".", cwd=work)
         self.git("commit", "-qm", "feat: the rest", cwd=work)
         head, start = self.tip("one"), self.tip("main")
@@ -918,13 +922,19 @@ class TheSize(PreviewCase):
                 self.git("commit", "-qm", f"feat: more\n\nRefs: {named}")
             return [one["title"] for one in self.panel()["slices"] if one["state"] == "waiting"] == ["one"]
 
-        everything = ("one é.txt", "kept", "pixel.bin")
+        rest = ("one é.txt", "kept", "pixel.bin")
+        everything = (*rest, *small)
         self.assertTrue(waits({"other": "line\n" * 20}), "it touches none of the run's files")
         self.assertTrue(waits({"one é.txt": "else\n" * 20, "kept": "other\n", "pixel.bin": "x"}), "the same files, other lines")
         self.assertTrue(waits(("one é.txt",)), "a file of the run is on no commit")
         self.assertTrue(waits(everything, named="none"), "no commit names the item")
         self.assertFalse(waits(everything))
-        self.assertFalse(waits(("one é.txt",), ("kept", "pixel.bin")), "in two commits")
+        self.assertFalse(waits(rest, tuple(small)), "in two commits")
+        for left, waiting in ((4, False), (5, True)):  # of its 42 changed lines: the patch's own headers are none (sd:16624)
+            with self.subTest(left=left):
+                self.assertEqual(waits(rest, {**small, **{f"small-{number}": "a\n" for number in range(left)}}), waiting)
+        self.assertTrue(waits(everything[1:], {"one é.txt": "line\n" * 20}), "its mode is not on main")
+        self.assertTrue(waits(("one é.txt", "kept", *small), {"pixel.bin": "x"}), "its binary file is another one on main")
         self.assertFalse(waits(everything, {"one é.txt": "else\n"}), "changed again since")
         self.git("reset", "-q", "--hard", start)
         self.git("merge", "-q", "--no-ff", "-m", "chore: a merge that names no item", head)

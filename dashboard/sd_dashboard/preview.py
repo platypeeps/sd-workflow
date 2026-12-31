@@ -53,7 +53,7 @@ COMMITTED = ("reviewing", "fixing", "enqueuing")
 LINES, DAYS, WAITING, PULLS = (2000, 8000), (1, 3), (3, 6), (2, 4)
 ADVICE = {"big": "Land what is reviewed now. Split what is left by area into slices that land in order.",
           "too_big": "Pause new work on this item until no slice waits for review."}
-#: How much of an ended run's patch main holds once it landed by hand. The first one had 428 of its 432 lines there.
+#: How much of an ended run's added and removed lines main holds once it landed by hand. The first one had 428 of its 432 lines there.
 CARRIED = 0.9
 #: The policy modes of a repository whose main reaches others: a person reviews its pull requests.
 TEAM = ("org", "external")
@@ -405,24 +405,29 @@ def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], reposito
             "gate_seconds": last and last["seconds"], "pulls": pulls, "unread": unread}
 
 
-def _patch(root: Path, *args: str) -> Counter[tuple[str, str]]:
-    """Each line of the patch `git *args` gives, with its file's header, less the lines that say where a hunk sits."""
-    found: Counter[tuple[str, str]] = Counter()
-    name = ""
+def _patch(root: Path, *args: str) -> tuple[Counter[tuple[str, str]], Counter[tuple[str, str]]]:
+    """The patch `git *args` gives, each line with its file's header: the headers, modes and binary content, then the
+    text lines it adds and removes. The lines that say where a hunk sits are in neither."""
+    fixed: Counter[tuple[str, str]] = Counter()
+    text: Counter[tuple[str, str]] = Counter()
+    name, into = "", fixed
     for line in pack_module("sd_review_material").read_git_material(root, [
             *args, "--binary", "--full-index", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--"]).split("\n"):
         if line.startswith("diff --git "):
-            name = line
-        if line and not line.startswith(("@@ ", "index ")):
-            found[name, line] += 1
-    return found
+            name, into = line, fixed
+        elif line.startswith("@@ "):
+            into = text
+            continue
+        if line and not line.startswith("index "):
+            into[name, line] += 1
+    return fixed, text
 
 
 def _landed_by_hand(run, items: set[int]) -> bool:
     """Whether a run's branch with no lane entry is on main all the same (sd:16574): the branch, here and as last fetched,
     and the worktree are gone, and main holds the tip the run ended at, or its work: the commits since then that name one
-    of `items` change every file the run changed and hold `CARRIED` of its lines (sd:16624), as a review may still edit
-    some. With no tip on the run's row, or a repository that does not read, nothing proves it.
+    of `items` change every file the run changed, hold its modes and binary content, and hold `CARRIED` of the lines it
+    added and removed (sd:16624), as a review may still edit some. With no tip on the run's row, or a repository that does not read, nothing proves it.
     shortcut: git may prune a squashed branch's tip weeks later, and the slice waits again; keep a ref if that happens.
     """
     lib, git = pack_module("sd_lib"), pack_module("sd_review_material").read_git_material
@@ -436,13 +441,13 @@ def _landed_by_hand(run, items: set[int]) -> bool:
         base = lib.branch_base(root)
         if not git(root, ["rev-list", "--max-count=1", tip, f"^{base}", "--"]):
             return True
-        work = _patch(root, "diff", f"{base}...{tip}")
+        fixed, text = _patch(root, "diff", f"{base}...{tip}")
         named = f"(^|[^[:alnum:]_])sd:({'|'.join(map(str, sorted(items)))})([^0-9]|$)"
-        main = _patch(root, "log", "--first-parent", "--diff-merges=first-parent", "--format=", f"--since={ended.isoformat()}",
-                      "-E", f"--grep={named}", base)
+        on_main, lines = _patch(root, "log", "--first-parent", "--diff-merges=first-parent", "--format=",
+                                f"--since={ended.isoformat()}", "-E", f"--grep={named}", base)
     except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError):
         return False
-    return bool(work) and {name for name, _ in work} <= {name for name, _ in main} and (work & main).total() >= CARRIED * work.total()
+    return bool(fixed) and fixed <= on_main and (text & lines).total() >= CARRIED * text.total()
 
 
 def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
