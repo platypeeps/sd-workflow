@@ -21,6 +21,7 @@ import unittest
 from typing import Any
 
 from tests.clean_env import clean_environment
+from tests.test_always_run_set import SHAPE_NAMES
 from tests.test_changed_files_fast_path import (
     ALWAYS_RUN_NAMES,
     FIXTURE_TEST,
@@ -174,6 +175,22 @@ class ThePrecheckGate(PrecheckTree):
 
         self.assertIn("precheck: dashboard.tests.test_rule pass", report["precheck"]["stdout"])
         self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_rule"})
+
+    def test_a_declared_module_the_list_does_not_name_fails_the_precheck_and_is_named(self) -> None:
+        """sd:16540: a build declared one, its precheck passed, and the lane's full gate failed 33 minutes later."""
+        (self.root / "tests/sd_db").mkdir()
+        (self.root / "dashboard/tests").mkdir()
+        for name in [*(f"tests/{name.replace('.', '/')}" for name in SHAPE_NAMES), "dashboard/tests/test_criterion_12"]:
+            (self.root / f"{name}.py").write_text(MARKER_LINE + "\n" + FIXTURE_TEST)
+        shutil.copy2(REPO_ROOT / "tests/test_always_run_set.py", self.root / "tests")
+        self.gate("--only", "precheck", expect=0)
+        (self.root / "tests/test_joins.py").write_text(MARKER_LINE + "\n" + FIXTURE_TEST)
+
+        report, _ = self.gate("--only", "precheck", expect=1)
+
+        said = report["precheck"]["stdout"]
+        self.assertIn("precheck failed: tests.test_always_run_set\n", said)
+        self.assertRegex(said, r"Items in the first set but not the second:\n'tests\.test_joins'\n")
 
     def test_only_runs_one_check_without_the_precheck(self) -> None:
         (self.root / "tests/test_ls_files_form.py").write_text(MARKER_LINE + "\n" + FAILING_TEST)
