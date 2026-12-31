@@ -57,6 +57,7 @@ SITE_PACKAGES = pathlib.Path(sd_db.__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
+import sd_lane_git  # noqa: E402
 import sd_ship_cli as ship  # noqa: E402
 import sd_ship_remote  # noqa: E402
 import sd_workflow_files  # noqa: E402
@@ -2011,6 +2012,55 @@ roles:
             self.delivering()
         self.assertEqual(ended, [signal.SIGTERM], "the signal still ends this process")
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+
+    def stopped_rebase_review(self, owner, step):
+        """A rebase prepare a SIGTERM ends in `owner`'s `step`, its pass reserved: the queued head, and what it said."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")  # as `lane enqueue` pushes the tip
+        queued, kill, real = _git(self.root, "rev-parse", "HEAD"), os.kill, getattr(owner, step)
+
+        def stopped(*args, **kwargs):
+            if step == "review_process" and "--explain" in args[1]:
+                return real(*args, **kwargs)
+            self.assertEqual(len(self.operation().state["passes"]), 1, "the pass is reserved before the stop")
+            signal.raise_signal(signal.SIGTERM)
+        patched = patch_family(ship, step, stopped) if owner is ship else patch.object(owner, step, stopped)
+        with patched, contextlib.redirect_stderr(io.StringIO()) as said, \
+                patch("os.kill", side_effect=lambda pid, number: None if pid == os.getpid() else kill(pid, number)), \
+                self.assertRaises(ship.sd_lib._Terminated):
+            self.delivering()
+        self.assertTrue(sd_lane_git.at_head(self.root, queued), "the lane claims the entry only at its queued head")
+        return queued, said.getvalue()
+
+    def test_a_stop_in_a_running_rebase_review_releases_the_pass_and_resume_reviews_again(self):
+        """sd:16562. The stop kept the reserved pass, so the put-back left the checkout at the rewrite: Resume
+        skipped the entry as moved, and the cap counted a review nobody read."""
+        queued, _ = self.stopped_rebase_review(ship, "review_process")
+        operation = self.operation()
+        self.assertEqual((operation.state["passes"], operation.history.spent(operation.state)), ([], 0))
+        self.assertEqual(operation.state["review_preflight_error"]["kind"], "review_stopped")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
+        self.delivering()
+        self.assertEqual(len(self.operation().state["passes"]), 1)
+        self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), _git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_stop_whose_release_the_hub_refuses_still_puts_the_branch_back(self):
+        """sd:16562. The release is a hub write; one that fails is named, and the entry still runs again."""
+        with patch.object(ship.Ship, "release_pass", side_effect=ship.Refusal("fixture: the hub is down")):
+            _, said = self.stopped_rebase_review(ship, "review_process")
+        self.assertIn("fixture: the hub is down", said)
+        self.assertEqual(len(self.operation().state["passes"]), 1)
+        with patch("sd_ship_review.live_reviewer", return_value=None), self.assertRaises(ship.Refusal) as caught:
+            self.delivering()  # the stopped process is gone
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_incomplete", "the lane retries it once")
+
+    def test_a_stop_after_the_review_answered_puts_the_branch_back_and_resume_records_that_review(self):
+        """sd:16562. A stop between the review's answer and its save left the checkout at the rewrite too."""
+        self.stopped_rebase_review(ship.Ship, "record_review")
+        with patch("sd_ship_review.live_reviewer", return_value=None), \
+                patch_family(ship, "review_process", side_effect=AssertionError("the held review is not bought twice")):
+            self.delivering()  # the stopped process is gone
+        self.assertEqual(len(self.operation().state["passes"]), 1)
 
     def test_a_rebase_prepare_keeps_the_head_a_blocked_review_read(self):
         """sd:14929 review. A review that blocks was read at the rewritten head: the branch stays there,
