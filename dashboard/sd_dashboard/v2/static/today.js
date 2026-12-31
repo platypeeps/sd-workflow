@@ -296,7 +296,7 @@ window.TODAY_PINNED = [];
           ? html`<b>${n('lane')}</b> stuck<small>${L.merging ?? 0} merging · ${L.next ?? 0} next${flaky(rows) ? ` · ${flaky(rows)} flaky` : ''}${L.unread ? ` · ${L.unread} not read` : ''}</small>`
           : html`<b>${flaky(rows)}</b> flaky<small>0 stuck · ${L.merging ?? 0} merging · ${L.next ?? 0} next${L.unread ? ` · ${L.unread} not read` : ''}</small>`)
         // sd:14703: the pr-attention group counts its reports, as the Lane lamp counts the flaky group's heads.
-        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
+        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more${JOBS ? ' on Reports' : ''}</small>` : ''}`
         : s === 'pulls' ? html`<b>${rows.length}</b> for you`
         : s === 'mail' ? html`<b>${rows.length}</b> waiting${DOC.mail_more || unread.length ? html`<small>${DOC.mail_more ? `${DOC.mail_more} more in Gmail` : ''}${DOC.mail_more && unread.length ? ' · ' : ''}${unread.length ? `${plural(unread.length, 'repo')} not read` : ''}</small>` : ''}`
         : html`<b>${rows.length}</b> to tidy<small>${n('ahead')} ahead · ${n('dirty')} dirty${n('pinned') ? ` · ${n('pinned')} pinned` : ''}</small>`);
