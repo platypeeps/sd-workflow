@@ -5,7 +5,6 @@ JavaScriptCore, as `test_v2_health` runs a page. Every job here is invented."""
 
 from __future__ import annotations
 
-import itertools
 import json
 import pathlib
 import re
@@ -15,7 +14,6 @@ from unittest import mock
 
 import collectors
 import test_v2_health as health  # type: ignore[import-not-found]
-from sd_dashboard import job_facets
 from sd_dashboard.v2 import fleet_routes
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 
@@ -33,7 +31,7 @@ JOBS = {
               'JOB_MCP_SERVERS="mail notes"\nJOB_MODEL="small"\nJOB_RESULT_OK="^RESULT: ok$"\nJOB_DISALLOWED_TOOLS="Write $SHARED"\n',
     "loose": '# Loose.\nJOB_PROMPT="go"\n',
     "open": '# Open.\nJOB_PROMPT="go, then notify.sh"\nJOB_UNRESTRICTED=1\nJOB_CLAUDE_ARGS="--max-budget-usd 5 --model big"\n',
-    "agent": '# Agent.\nJOB_COMMAND="cd /srv && claude --model \'mid\' --allowedTools \'Read Edit(/srv/a b)\' -p \'SECRET-PROMPT\'"\nJOB_RESULT_OK="^RESULT: ok$"\n',
+    "agent": '# Agent.\nJOB_COMMAND="claude --model \'mid\' --allowedTools \'Read Edit(/srv/a b)\' -p \'SECRET-PROMPT\'"\nJOB_RESULT_OK="^RESULT: ok$"\n',
     "both": '# Both.\nJOB_PROMPT="go"\nJOB_COMMAND="true"\n',
     "torn": '# Torn.\nJOB_COMMAND="true\n',
     "gone": None,
@@ -110,7 +108,7 @@ class TheFacets(health.Collectors, ScreenCase):
         for why, settings in {
             "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED": ["JOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1"],
             "a parenthesis or a quote with no partner": ["JOB_ALLOWED_TOOLS='Read Bash(ls'", "JOB_ALLOWED_TOOLS='Read)'", "JOB_ALLOWED_TOOLS='Bash(a \"b)'"],
-            "names Skill": ['JOB_ALLOWED_TOOLS="Read Skill"', 'JOB_ALLOWED_TOOLS="Read,Skill(sample)"', 'JOB_ALLOWED_TOOLS=Read\nJOB_ALLOWED_TOOLS+=" Skill"', 'MORE=Skill\nJOB_ALLOWED_TOOLS="Read $MORE"'],
+            "names Skill": ['JOB_ALLOWED_TOOLS="Read Skill"', 'JOB_ALLOWED_TOOLS="Read,Skill(sample)"', 'MORE=Skill\nJOB_ALLOWED_TOOLS="Read $MORE"'],
             "JOB_UNRESTRICTED may only be 1": ["JOB_UNRESTRICTED=yes", "JOB_UNRESTRICTED=0"],
             "CRON_JOBS_TIMEOUT_GRACE is not": ["CRON_JOBS_TIMEOUT_GRACE=3601", "CRON_JOBS_TIMEOUT_GRACE=30s"],
             "JOB_TIMEOUT is not": ["JOB_TIMEOUT=soon", "JOB_TIMEOUT=1d", "JOB_TIMEOUT=1234567890", "JOB_TIMEOUT=m"],
@@ -134,145 +132,74 @@ class TheFacets(health.Collectors, ScreenCase):
                 self.assertNotEqual(self.marks("scope", {"job": f'JOB_PROMPT="go"\n{setting}\n'})["job"][1], "refused")
 
     def test_a_flag_counts_only_as_a_word_of_the_agents_own_command(self):
-        """A prompt, an unused variable and another command's words are no limit; nor is one agent's limit the next one's."""
+        """A prompt and an unused variable are no limit."""
         gaps = ("no limit", "no cap", "not known")
         for command, want in {
-            "claude -p 'Explain --max-budget-usd 5 and --allowedTools Read and grep RESULT: in the docs'": gaps,
-            "claude -p go; tool --max-budget-usd 5 --allowedTools Read": gaps,
-            "tool --max-budget-usd 5 | claude -p go\necho --allowedTools Read": gaps,
-            "claude -p go # --max-budget-usd 5 --allowedTools Read": gaps,
+            "claude -p 'Explain --max-budget-usd 5 and --allowedTools Read; grep RESULT: in the docs'": gaps,
             "claude -p go -- --max-budget-usd 5": gaps,
-            "claude -p go --allowedTools 'Read Edit(/a b)' Bash --max-budget-usd=5 | grep -q '^RESULT: ok'": ("3 tools", "$5", "not known"),
-            "claude --max-budget-usd 5 --allowed-tools=Read -p go 2>&1 >/dev/null": ("1 tool", "$5", "not known"),
+            "claude -p go --allowedTools 'Read Edit(/a b)' Bash --max-budget-usd=5": ("3 tools", "$5", "not known"),
+            "claude --max-budget-usd 5 --allowed-tools=Read -p go": ("1 tool", "$5", "not known"),
             "claude -p go --tools Read,Grep": ("2 tools", "no cap", "not known"),
-            "claude --max-budget-usd 5 >log -p go": ("no limit", "$5", "not known"),
             "claude --max-budget-usd 5 --max-budget-usd 7 -p go": ("no limit", "$7", "not known"),
-            "cd x && if ! X=1 timeout 5m /opt/claude -p go --permission-mode auto; then exit 1; fi": ("mode auto", "no cap", "not known"),
+            "X=1 /opt/claude -p go --permission-mode auto": ("mode auto", "no cap", "not known"),
             "claude -p 'Say --dangerously-skip-permissions' --allow-dangerously-skip-permissions": gaps,
             "claude -p go --dangerously-skip-permissions --allowedTools Read": ("all tools", "no cap", "not known"),
-            'claude -p \\"\\$(cat \\"\\$HOME/a (b\\")\\" --max-budget-usd 5': ("no limit", "$5", "not known"),
-            "out=\\$(claude -p go --max-budget-usd 5 --allowedTools Read) || exit 1": ("1 tool", "$5", "not known"),
-            "claude -p a --max-budget-usd 5; claude -p b": gaps,
-            "claude -p a --max-budget-usd 5; claude -p b --max-budget-usd 6": ("no limit", "not read", "not known"),
-            "claude -p a --max-budget-usd 2; claude -p b --max-budget-usd 2": ("no limit", "$2 each", "not known"),
+            'claude -p \\"\\$PROMPT\\" --max-budget-usd 5': ("no limit", "$5", "not known"),
             "gemini --prompt=go": ("not read", "not read", "not known"),
             "claude --print=go": gaps,
             "claude -p go --tools ''": ("not read", "no cap", "not known"),
-            "claude -p a --max-budget-usd 5; gemini --prompt=go": ("not read", "not read", "not known"),
         }.items():
             with self.subTest(command=command):
                 facets = self.schedules({"job": f'OLD_ARGS="--max-budget-usd 5 --allowedTools Read"\nJOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]
                 self.assertEqual(tuple(facets[name]["short"] for name in ("scope", "spend", "proof")), want)
 
-    def test_an_agent_commands_proof_is_not_known_whatever_reads_the_reply(self):
-        """awk exits 0 on a failed RESULT:, a grep after `;` reads no reply, and MY_RESULT: is another line."""
-        for command in ("claude -p go | awk '/^RESULT:/'", "claude -p go; grep RESULT: log", "claude -p go | grep MY_RESULT:"):
+    def test_a_file_with_other_shell_states_its_comments_and_nothing_else(self):
+        """sd:16539: such a line may change each setting, so none is guessed, and what the comments lack is no gap."""
+        for line in ("OUT=$(claude -p go)", "OUT=`date`", "case x in\ny) JOB_TIMEOUT=5m ;;\nesac", "JOB_TIMEOUT=5m; JOB_MODEL=big", "if x; then\nJOB_COMMAND=false\nfi", 'JOB_ALLOWED_TOOLS+=" Bash"', ". ./more.sh",
+                     "[ -d /x ] || JOB_COMMAND='exit 1'", "cat <<EOF\nJOB_MODEL=SECRET-PROMPT\nEOF", 'JOB_MODEL="never closed'):
+            for verb in ("JOB_COMMAND=true", "JOB_PROMPT=go\nJOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS='--max-budget-usd 5'\nJOB_RESULT_OK=ok"):
+                with self.subTest(line=line, verb=verb):
+                    job = self.schedules({"job": f"# Mine.\n# Done when: x\nJOB_TIMEOUT=60\n{verb}\n{line}\n"})["jobs"][0]
+                    self.assertEqual((job["about"], job["ai"]), ("Mine.", None))
+                    self.assertEqual({name: facet["short"] for name, facet in job["facets"].items()},
+                                     {"owns": "stated", "result": "x", "speaks": "on failure", **dict.fromkeys(("scope", "term", "fails", "spend", "proof"), "not read")})
+                    self.assertRegex(job["facets"]["scope"]["text"], r"^Not read: line \d+ of its file is more than a comment or a plain setting\.$")
+                    self.assertIn("What else the job says was not read.", job["facets"]["speaks"]["text"])
+                    self.assertNotIn("SECRET-PROMPT", json.dumps(job))
+
+    def test_a_command_that_is_no_plain_command_is_not_read(self):
+        """sd:16539: a list, a substitution, a pipe or a program that only a run knows; the settings beside it stand."""
+        for command in ("a; b", "a && b", "a || { rc=$?; exit $rc; }", "a | b", "x.sh $(date +%u)", "claude -p `cat x`", 'claude -p "$(cat x)" --max-budget-usd 5', "case x in y) a ;; esac", "if a; then b; fi", "a >b",
+                        "claude -p go; echo ok", "claude -p go # --max-budget-usd 5", "claude $ARGS -p go", 'claude -p "go', "a\nb",
+                        '"$AGENT" -p go', "$RUN", '"${CLAUDE:-claude}" -p go', 'sh -c "claude -p go"', 'bash -lc "x"', 'eval "claude -p go"', "timeout 60 claude -p go", "env A=1 claude -p go", "exec claude -p go", "xargs claude -p",
+                        "sudo claude -p go", "! claude -p go", "caffeinate -s claude -p go", 'env -iS "claude -p go"', ". ./x.sh", 'claude "$FLAG" go', "echo SD_REPORT_ATTENTION: a; b", "a || notify.sh"):
             with self.subTest(command=command):
-                proof = self.schedules({"job": f'JOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]["proof"]
-                self.assertEqual((proof["state"], proof["short"], proof["sort"]), ("unknown", "not known", ""))
+                job = self.schedules({"job": f"JOB_TIMEOUT=60\nJOB_COMMAND='{command}'\n"})["jobs"][0]
+                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("scope", "spend", "proof", "fails"))), (None, "not read", "not read", "not read", "60 s"))
+                self.assertEqual(job["facets"]["speaks"]["sub"], "")
+                self.assertIn("What else the job says was not read.", job["facets"]["speaks"]["text"])
 
-    def test_a_file_with_a_heredoc_is_not_read_and_shows_no_word_of_it(self):
-        text = '# Mine.\nJOB_PROMPT=$(cat <<EOF\n# Review by: 2030-01-01\nJOB_MODEL=SECRET-PROMPT\nEOF\n)\n'
-        found = self.schedules({"job": text})["jobs"][0]
-        self.assertEqual(({facet["state"] for facet in found["facets"].values()}, found["about"], found["ai"]), ({"unknown"}, "", None))
-        self.assertIn("heredoc", found["facets"]["spend"]["text"])
-        self.assertNotIn("SECRET-PROMPT", json.dumps(found))
+    def test_a_plain_command_that_runs_no_agent_is_a_script(self):
+        for command in ("claude update", 'sh "$HOME/x.sh"', 'python3 "$HOME/x.py" "$ARG"', '"${SD_ROOT:-$HOME/sd}/bin/sd" builds dispatch', 'A="$B" sh x.sh', 'sh "$ROOT/a.sh" -p', 'find "$HOME/.codex/x" -name "*.sh" -delete'):
+            with self.subTest(command=command):
+                job = self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]
+                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("scope", "spend", "proof"))), (False, "script", "no model", "exit code"))
 
-    def test_words_the_file_does_not_settle_are_not_read_never_a_limit_or_a_gap(self):
-        every, some = ("not read",) * 3, ("not read", "not read", "not known")
-        for line, want in {
-            "JOB_COMMAND='claude $ARGS -p go'": some, 'JOB_COMMAND="claude $FROM_OUTSIDE -p go"': some,
-            "ARGS='--max-budget-usd 5'\nJOB_COMMAND='claude $ARGS -p go'": some,
-            "JOB_COMMAND='claude \"$@\" -p go'": some, "JOB_COMMAND='claude \"$LIMIT\" -p go'": some, "JOB_COMMAND='claude -p go $(flags)'": some,
-            "JOB_COMMAND='claude -p go --max-budget-usd \"$CAP\"'": ("no limit", "not read", "not known"),
-            "JOB_COMMAND='claude -p go --allowedTools \"$TOOLS\" --max-budget-usd 5'": ("not read", "$5", "not known"),
-            "JOB_COMMAND='codex exec go'": some,
-            "JOB_COMMAND='sh -c \"claude -p go --max-budget-usd 5\"'": every, "JOB_COMMAND='bash -lc \"claude -p go\"'": every, "JOB_COMMAND='eval \"claude -p go\"'": every,
-            "JOB_COMMAND='xargs claude -p'": every, "JOB_COMMAND='\"${CLAUDE:-claude}\" -p go'": every,
-            "JOB_COMMAND='claude -p `cat x`'": every, "JOB_COMMAND='claude -p go <<END\nx\nEND'": every, "JOB_COMMAND='claude -p \"go'": every,
+    def test_a_value_the_file_does_not_hold_is_not_read_never_a_limit_or_a_gap(self):
+        for command, want in {
+            'claude "$LIMIT" -p go': ("not read", "not read"), 'claude -p go --max-budget-usd "$CAP"': ("no limit", "not read"),
+            'claude -p go --allowedTools "$TOOLS" --max-budget-usd 5': ("not read", "$5"), "codex exec go": ("not read", "not read"),
         }.items():
-            with self.subTest(line=line):
-                facets = self.schedules({"job": line + "\n"})["jobs"][0]["facets"]
-                self.assertEqual(tuple(facets[name]["short"] for name in ("scope", "spend", "proof")), want)
-                self.assertRegex(facets["scope" if want[0] == "not read" else "spend"]["text"], r"^Not read: .+\.$")
+            with self.subTest(command=command):
+                facets = self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]
+                self.assertEqual((facets["scope"]["short"], facets["spend"]["short"], facets["proof"]["short"]), (*want, "not known"))
         self.assertEqual([self.marks("scope", {"job": f'JOB_PROMPT="go"\n{line}\n'})["job"][1] for line in
-                          ('JOB_ALLOWED_TOOLS="$TOOLS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="$ARGS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--allowedTools Bash"',
-                           'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--dangerously-skip-permissions"')], ["not read", "not read", "not read", "all tools"])
+                          ('JOB_ALLOWED_TOOLS="$TOOLS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="$ARGS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--allowedTools Bash"', 'JOB_UNRESTRICTED="$FREE"',
+                           'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--dangerously-skip-permissions"', 'JOB_CLAUDE_ARGS="--model big\n--dangerously-skip-permissions"')], ["not read"] * 4 + ["all tools"] * 2)
 
-    def test_a_command_that_hides_its_program_is_not_read_and_a_plain_script_still_is(self):
-        lines = {"JOB_COMMAND='\"$AGENT\" -p go'": None, "JOB_COMMAND='$AGENT -p go'": None, "JOB_COMMAND='$RUN'": None, "JOB_COMMAND='eval claude -p go'": None, """JOB_COMMAND='exec "${CLAUDE_BIN:-claude}" -p go'""": None,
-                 """JOB_COMMAND='timeout 60 "$AGENT" -p go'""": None, """JOB_COMMAND='env A=1 $AGENT -p go'""": None, "JOB_COMMAND='exec $RUN'": None,
-                 **{f"JOB_COMMAND='{lead} $RUN'": None for lead in ("timeout 60", "env A=1", "caffeinate -i", "nice -n 10", "exec timeout -s KILL 5m", "env -iu X", "time -o x.log", "xargs")},
-                 """JOB_COMMAND='timeout 60 xargs "$AGENT" -p'""": None, """JOB_COMMAND='/usr/bin/time -o x.log "$AGENT" -p go'""": None,
-                 "JOB_COMMAND='exec x.sh $ARGS'": None, "JOB_COMMAND='timeout 60 $AGENT -p fix sh'": None,
-                 """JOB_COMMAND='timeout 60 "$AGENT" -p sh'""": None, "JOB_COMMAND='timeout 60 xargs claude -p'": None, "JOB_COMMAND='xargs gemini --prompt=go'": None, "JOB_COMMAND='timeout 60 grep claude -p x'": None,
-                 """JOB_COMMAND='xargs sh -c "claude -p"'""": None, "JOB_COMMAND='command eval claude -p'": None, "JOB_COMMAND='timeout 60 $A$B'": None, "JOB_COMMAND='timeout 60 $RUN sh x.sh'": None,
-                 **{f"JOB_COMMAND='{line}'": None for line in ('timeout 60 "$DIR/tool" -p sh', 'timeout 60 "$AGENT" claude -p go', 'timeout 60 "$AGENT" sh x.sh', "env A=$B sh x.sh",
-                    "timeout 60 -$FLAGS sh x.sh", 'exec "$AGENT"', 'env -S "claude -p go"', 'timeout "$T" sh x.sh',
-                    "env CODEX_HOME=$HOME/.config/codex claude -p go", 'env -C "$HOME/.config/codex" claude -p go', "env --chdir=$HOME/codex claude -p go",
-                    'env "-Sclaude -p go"', "timeout 60 $HOME/bin/x.sh")},
-                 "JOB_COMMAND='timeout 60 claude update'": False, "JOB_COMMAND='command -v claude'": False,
-                 """JOB_COMMAND='timeout 60 "$HOME/.local/bin/claude" --dangerously-skip-permissions -p sh'""": True, """JOB_COMMAND='env A="$B" sh x.sh'""": False,
-                 """JOB_COMMAND='timeout 60 sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
-                 """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None,
-                 **{f"JOB_COMMAND='{line}'": None for line in ('RUN="claude -p"; bash -c "$RUN go"', 'eval "$RUN go"', 'sh -c "echo ok && $RUN"', 'bash -e -c "cd /x; $A$B"', 'eval echo "$RUN"', 'bash -c -o pipefail "$RUN"',
-                                                              'bash -c +x "$RUN go"', 'eval -- "$RUN"', 'sh -c "ls /x" _ "$FILE"', 'bash -ce "claude -p go"')},
-                 """JOB_COMMAND='sh -c "ls /x" _ /y'""": False, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
-                 "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
-                 "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False, """JOB_COMMAND='"$ROOT/bin/sd-ship" -C "$ROOT" lane run'""": False,
-                 # The file runs the program in an unescaped substitution when it is read, and only a run knows its output.
-                 **{f'JOB_COMMAND="{line}"': None for line in ("echo $(claude -p go)", "OUT=$(claude -p go); echo $OUT", "echo `claude -p go`", "x.sh $(date +%u)")},
-                 'OUT=$(claude -p go)\nJOB_COMMAND="echo $OUT"': None, "JOB_COMMAND='echo $(claude -p go)'": True, "JOB_COMMAND='x.sh $(date +%u)'": False,
-                 "OUT=$(echo ok # 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False,
-                 "OUT=$(JOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False}
-        jobs = {line: self.schedules({"job": line + "\n"})["jobs"][0] for line in lines}
-        self.assertEqual({line: job["ai"] for line, job in jobs.items()}, lines)
-        self.assertEqual({line: job["facets"]["spend"]["short"] for line, job in jobs.items()}, {line: {None: "not read", False: "no model", True: "no cap"}[ai] for line, ai in lines.items()})
-        self.assertEqual({job["facets"]["fails"]["short"] for line, job in jobs.items() if lines[line] is False}, {"2 h"}, "a value set inside $( ) is not the file's")
-
-    def test_no_mix_of_wrapper_program_and_flags_shows_an_agent_as_a_script(self):
-        leads = ("", "timeout 60", 'timeout "$T"', "timeout $T", "timeout -s KILL 60", "env", "env A=1", 'env A="$B"', "env A=$B", "env -u X", "env -C /x/codex", 'env -C "$D/sh"',
-                 "env --chdir=/x/claude", "nice -n 10", "exec -a sh", "caffeinate -i", "time -o t.log", "command", "xargs -n 1")
-        programs = ("claude", '"$HOME/.local/bin/claude"', "$HOME/bin/claude", '"$AGENT"', "$AGENT", '"${C:-claude}"')
-        for words in itertools.product(leads, ("", "timeout 60", "xargs", "exec"), programs, ("-p go", "-p sh", "-xp go", '--dangerously-skip-permissions -p "$P" bash')):
-            command = " ".join(filter(None, words))
-            try:
-                self.assertEqual([agent[0] for agent in job_facets.agents(command)], ["claude"], command)
-            except job_facets.Unread:
-                pass
-
-    def test_a_limit_set_where_it_may_not_run_is_not_read(self):
-        limits = """JOB_ALLOWED_TOOLS=Read; JOB_CLAUDE_ARGS="--max-budget-usd 5"; JOB_RESULT_OK=ok; JOB_TIMEOUT=60"""
-        files = {"skipped": f"JOB_PROMPT=go\nif false; then {limits}; fi\n", "through": 'JOB_PROMPT=go\nif false; then\nCAP="--max-budget-usd 5"\nfi\nJOB_CLAUDE_ARGS="$CAP"\n',
-                 "command": "JOB_COMMAND='claude -p go'\n[ -d /x ] || JOB_COMMAND='exit 1'\n"}
-        for facet, want in {"spend": ("not read",) * 3, "proof": ("not known", "no proof", "not read"), "scope": ("not read", "not read", "not read"), "fails": ("not read", "2 h", "2 h")}.items():
-            self.assertEqual(tuple(short for _, short, _ in self.marks(facet, files).values()), want, facet)
-        free = "if x; then\nJOB_UNRESTRICTED=1\nfi\n"
-        for chosen in ("if x; then\nJOB_ALLOWED_TOOLS=Read\nelse\nJOB_UNRESTRICTED=1\nfi\n", f"JOB_ALLOWED_TOOLS=Read\n{free}", free):
-            self.assertEqual(self.marks("scope", {"chosen": f"JOB_PROMPT=go\n{chosen}"})["chosen"][:2], ("unknown", "not read"), chosen)
-        self.assertIn("in some cases only", self.schedules({"job": files["command"]})["jobs"][0]["facets"]["scope"]["text"])
-
-    def test_an_agent_the_file_itself_runs_makes_its_limits_not_read(self):
-        """The runner sources the file, so an agent in a substitution runs before the job, outside its limits."""
-        for own in ("OUT=$(claude -p go)", 'export OUT="$(cd /x && claude -p go)"', "claude -p go >/tmp/x", "OUT=`claude -p go`", 'RUN="claude -p"\nOUT=$($RUN go)',
-                    "case x in\ny) OUT=$(claude -p go) ;;\nesac", 'RUN="claude -p"\nOUT=`$RUN go`', 'JOB_RUN="claude -p"\nOUT=`$JOB_RUN go`', 'if x; then RUN="claude -p"; fi\nOUT=`$RUN go`',
-                    'RUN="claude -p"\ncase x in\ny) OUT=$($RUN go) ;;\nesac', 'RUN="claude -p"\nOUT="${VAR:-$($RUN go)}"',
-                    "OUT=`$HELPER`", "OUT=${X:-$($HELPER)}", 'OUT=`sh -c "$HELPER"`', "case x in\ny) unset Z ;;\nesac\nOUT=`$HELPER`", "OUT=$({ case x in x)\nJOB_COMMAND=true;; esac; })"):
-            files = {"command": f"{own}\nJOB_COMMAND=true\n", "prompt": f'{own}\nJOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--max-budget-usd 5"\nJOB_PROMPT=go\n'}
-            for facet in ("scope", "spend", "proof"):
-                with self.subTest(own=own, facet=facet):
-                    self.assertEqual({short for _, short, _ in self.marks(facet, files).values()}, {"not read"})
-        plain = {"case": "# claude -p go\nNOW=$(date +%s)\ncase x in\ny) unset Z ;;\nesac\nJOB_COMMAND=true\n", "note": "NOTE='claude -p go'\nJOB_COMMAND=true\n"}
-        self.assertEqual(set(self.marks("scope", plain).values()), {("ok", "script", "")})
-        prompt = "case x in\ny) unset Z ;;\nesac\nJOB_ALLOWED_TOOLS=Read\nJOB_PROMPT='run claude -p'\n"
-        self.assertEqual(self.marks("scope", {"job": prompt})["job"], ("ok", "1 tool", "AI prompt"))
-
-    def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
+    def test_a_variable_the_command_uses_counts(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'
-        files = {"used": used, "names": 'JOB_COMMAND="ls ~/.claude; claude plugin update \\"\\$x\\" && echo \'run claude -p\'"\n', "nested": "JOB_COMMAND='sh -c \"ls ~/.claude\"'\n"}
-        self.assertEqual(self.marks("scope", files), {"used": ("ok", "1 tool", "AI command"), "names": ("ok", "script", ""), "nested": ("ok", "script", "")})
-        self.assertEqual(self.marks("spend", files)["used"], ("ok", "$5", "default"))
-        self.assertEqual([job["ai"] for job in self.schedules({"job": "JOB_COMMAND='xargs claude -p'\n"})["jobs"]], [None])
+        self.assertEqual((self.marks("scope", {"used": used})["used"], self.marks("spend", {"used": used})["used"]), (("ok", "1 tool", "AI command"), ("ok", "$5", "default")))
 
     def test_a_file_cut_short_is_not_read(self):
         long = "# " + "x" * fleet_routes.JOB_FILE_BYTES + '\nJOB_COMMAND="true"\n'
@@ -280,15 +207,8 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual({facet["state"] for facet in jobs[0]["facets"].values()}, {"unknown"})
         self.assertIn("is larger than 64 KiB", jobs[0]["facets"]["scope"]["text"])
 
-    def test_a_wrappers_flag_never_makes_its_agent_a_script(self):
-        """sd:16444: a flag that may take a value hides the program, and `S` in a bundle of env's flags starts one."""
-        for command in ("caffeinate -s claude -p go", 'env -iS "claude -p go"', 'env "-iSclaude -p go"', 'env "-vS claude -p go"', "AGENT=claude; $AGENT -p go"):
-            with self.subTest(command=command):
-                job = self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]
-                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("scope", "spend", "proof"))), (None, "not read", "not read", "not read"))
-
     def test_a_result_the_file_does_not_settle_proves_nothing(self):
-        for wanted in ("$X", "$(x)", "${X:-ok}", "$@", "$?", "^$1"):
+        for wanted in ("$X", "${X:-ok}", "$@", "$?", "^$1"):
             self.assertEqual(self.marks("proof", {"job": f'JOB_PROMPT=go\nJOB_RESULT_OK="{wanted}"\n'})["job"][:2], ("unknown", "not known"), wanted)
         self.assertEqual(self.marks("proof", {"job": "JOB_PROMPT=go\nJOB_RESULT_OK='^RESULT: (ok$|done$)'\n"})["job"][0], "ok")
 
@@ -302,64 +222,18 @@ class TheFacets(health.Collectors, ScreenCase):
             with self.subTest(line=line):
                 self.assertEqual(self.marks("scope", {"job": f"JOB_PROMPT=go\n{line}\n"})["job"][:2], want)
 
-    def test_a_job_set_in_some_cases_only_is_not_read_and_not_called_refused(self):
-        for text in ("if x; then JOB_PROMPT=go; fi\n", "if x; then\nJOB_PROMPT=go\nelse\nJOB_COMMAND=true\nfi\n", "JOB_PROMPT=go\nx && JOB_COMMAND=true\n", "JOB_COMMAND=true\nif x; then JOB_PROMPT=go; fi\n"):
-            with self.subTest(text=text):
-                job = self.schedules({"job": f"# Mine.\nJOB_TIMEOUT=60\n{text}"})["jobs"][0]
-                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("owns", "scope", "spend", "proof", "fails"))), (None, "stated", "not read", "not read", "not read", "60 s"))
-                self.assertIn("in some cases only", job["facets"]["scope"]["text"])
-
     def test_a_notification_counts_only_where_the_job_says_or_runs_it(self):
         for command, want in {
-            "echo SD_REPORT_ATTENTION: look": "or if it asks", "x || { echo 'SD_REPORT_ATTENTION: a'; exit 1; }": "or if it asks", "printf '%s' 'SD_REPORT_ATTENTION: a'": "or if it asks",
-            'sh -c "echo SD_REPORT_ATTENTION: a"': "or if it asks", 'claude -p "print SD_REPORT_ATTENTION: a"': "or if it asks",
-            "timeout 60 sh /srv/notify.sh -b": "can notify", "/srv/notify.sh": "can notify", 'if x; then "$ROOT/notify.sh"; fi': "can notify", 'claude -p "run notify.sh"': "can notify",
-            "cat /x/SD_REPORT_ATTENTION.md": "", "sh /x/SD_REPORT_ATTENTION": "", "true # SD_REPORT_ATTENTION: a": "", "grep -q SD_REPORT_ATTENTION: log": "", "x >SD_REPORT_ATTENTION": "",
-            "cat notify.sh": "", "[ -x /srv/notify.sh ]": "", "echo notify.sh": "", "true # notify.sh": "", 'sh -c "cat notify.sh"': "",
+            "echo SD_REPORT_ATTENTION: look": "or if it asks", "printf '%s' 'SD_REPORT_ATTENTION: a'": "or if it asks", 'claude -p "print SD_REPORT_ATTENTION: a"': "or if it asks",
+            "sh /srv/notify.sh -b": "can notify", "A=1 /srv/notify.sh": "can notify", '"$ROOT/notify.sh"': "can notify", 'claude -p "run notify.sh"': "can notify",
+            "cat /x/SD_REPORT_ATTENTION.md": "", "sh /x/SD_REPORT_ATTENTION": "", "grep -q SD_REPORT_ATTENTION: log": "", "cat notify.sh": "", "echo notify.sh": "", '"$ROOT/tidy.sh" notify.sh': "",
         }.items():
             with self.subTest(command=command):
                 self.assertEqual(self.marks("speaks", {"job": f"JOB_COMMAND='{command}'\n" if "'" not in command else f'JOB_COMMAND="{command}"\n'})["job"][2], want)
-        found = self.schedules({"job": "JOB_COMMAND='echo `x` SD_REPORT_ATTENTION: a'\n"})["jobs"][0]["facets"]["speaks"]
-        self.assertEqual((found["short"], found["sub"]), ("on failure", ""))
-        self.assertIn("What else the command says was not read.", found["text"])
-
-    def test_a_wrappers_option_value_is_not_the_command_it_runs(self):
-        for command, want in {
-            "timeout -s KILL 60 notify.sh": "can notify", "timeout --signal KILL -k 5 60 sh /srv/notify.sh -b": "can notify", "gtimeout -vs KILL 1m notify.sh": "can notify",
-            "timeout -sKILL 60 notify.sh": "can notify", "timeout --signal=KILL 60 notify.sh": "can notify", 'timeout "$LIMIT" notify.sh': "can notify", "timeout -- 60 notify.sh": "can notify",
-            "env -u HOME A=1 notify.sh": "can notify", "env -iC /srv notify.sh": "can notify", "env - notify.sh": "can notify", "exec -a name notify.sh": "can notify",
-            "nice -n 5 caffeinate -i -w 12 notify.sh": "can notify", "time -o log notify.sh": "can notify", "nohup notify.sh": "can notify",
-            "timeout -s KILL 60 echo SD_REPORT_ATTENTION: a": "or if it asks", "env -u HOME claude -p 'print SD_REPORT_ATTENTION: a'": "or if it asks",
-            "env -u notify.sh true": "", "timeout -s KILL 60 cat notify.sh": "", "exec -a notify.sh true": "", "timeout 60": "",
-        }.items():
-            with self.subTest(command=command):
-                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
-        self.assertEqual(self.marks("speaks", {"job": "JOB_COMMAND='notify.sh; env $OPTIONS true'\n"})["job"][2], "can notify", "what is read still counts")
-
-    def test_a_program_only_a_run_knows_hides_no_notification(self):
-        """Where the file does not name the program, each word after may be it: the job can notify, as its file names the tool."""
-        for command, want in {
-            "env PATH=$PATH /srv/notify.sh": "can notify", "nohup $HOME/bin/notify.sh": "can notify", "env -i A=$B notify.sh": "can notify", "timeout 60 env A=${B:-1} C=2 notify.sh": "can notify",
-            "xargs /srv/notify.sh": "can notify", "x | xargs -0 -n 1 -I {} /srv/notify.sh {}": "can notify", "xargs --max-args 2 sh /srv/notify.sh": "can notify", "xargs -P4 timeout 5 notify.sh": "can notify",
-            "timeout $LIMIT notify.sh": "can notify", "env $OPTIONS notify.sh": "can notify", "timeout $OPTIONS 60 notify.sh": "can notify", "$RUNNER notify.sh": "can notify",
-            "env -S notify.sh": "can notify", "env --split-string=notify.sh": "can notify", 'sh -c "$RUNNER /srv/notify.sh"': "can notify", '"$RUNNER" notify.sh': "can notify",
-            ". /srv/notify.sh": "can notify", "source notify.sh -b": "can notify", "trap '/srv/notify.sh failed' ERR; x": "can notify",
-            "env PATH=$PATH echo SD_REPORT_ATTENTION: a": "or if it asks", "x | xargs echo SD_REPORT_ATTENTION:": "or if it asks", "$RUNNER echo SD_REPORT_ATTENTION: a": "or if it asks",
-            "trap 'echo SD_REPORT_ATTENTION: a' EXIT": "or if it asks",
-            "env PATH=$PATH cat notify.sh": "", "nohup $HOME/bin/cat notify.sh": "", "xargs cat notify.sh": "", "xargs -a notify.sh true": "", "xargs -I notify.sh true": "",
-            "trap 'cat notify.sh' ERR": "", "$HOME/bin/tidy notify.sh": "", '"$ROOT/tidy.sh" notify.sh': "",
-        }.items():
-            with self.subTest(command=command):
-                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
-        for command, said in {"env -iSnotify.sh": True, "env $OPTIONS true": True, "$RUNNER x": True, '"$RUNNER" x': True, 'sh -c "$RUNNER"': True,
-                              "env PATH=$PATH true": False, "nohup $HOME/bin/tidy": False, '"$ROOT/tidy.sh" x': False, "xargs true": False}.items():
-            with self.subTest(command=command):
-                text = self.schedules({"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]["speaks"]["text"]
-                self.assertEqual("What else the command says was not read." in text, said)
 
     def test_a_longer_name_is_not_the_notification_it_holds(self):
         files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {
-            "line": "echo SD_REPORT_ATTENTION: look", "longer": "echo $MY_SD_REPORT_ATTENTION_OFF", "tool": "sh /srv/notify.sh -b", "end": "sh notify.sh",
+            "line": "echo SD_REPORT_ATTENTION: look", "longer": "echo MY_SD_REPORT_ATTENTION_OFF", "tool": "sh /srv/notify.sh -b", "end": "sh notify.sh",
             "other": "sh /srv/dont-notify.sh", "copy": "cat notify.sh.bak"}.items()}
         files["denied"] = 'JOB_PROMPT="go"\nJOB_DISALLOWED_TOOLS="Bash(notify.sh:*)"\n'
         self.assertEqual({name: sub for name, (_, _, sub) in self.marks("speaks", files).items()},
@@ -367,7 +241,7 @@ class TheFacets(health.Collectors, ScreenCase):
 
     def test_a_file_not_read_is_unknown_with_its_reason_never_a_gap(self):
         jobs = {job["name"]: job for job in self.schedules()["jobs"]}
-        for name, why in (("gone", "no job file gone.job in "), ("torn", "a quote opened on line 3 is never closed"), ("both", "sets both JOB_PROMPT and JOB_COMMAND")):
+        for name, why in (("gone", "no job file gone.job in "), ("both", "sets both JOB_PROMPT and JOB_COMMAND")):
             with self.subTest(job=name):
                 self.assertEqual({facet["state"] for facet in jobs[name]["facets"].values()}, {"unknown"})
                 self.assertIn(why, jobs[name]["facets"]["term"]["text"])
