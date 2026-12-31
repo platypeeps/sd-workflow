@@ -21,7 +21,7 @@ import unittest
 from typing import Any
 
 from tests.clean_env import clean_environment
-from tests.test_always_run_set import SHAPE_NAMES
+from tests.test_always_run_set import DASHBOARD_NAMES, SHAPE_NAMES
 from tests.test_changed_files_fast_path import (
     ALWAYS_RUN_NAMES,
     FIXTURE_TEST,
@@ -180,7 +180,8 @@ class ThePrecheckGate(PrecheckTree):
         """sd:16540: a build declared one, its precheck passed, and the lane's full gate failed 33 minutes later."""
         (self.root / "tests/sd_db").mkdir()
         (self.root / "dashboard/tests").mkdir()
-        for name in [*(f"tests/{name.replace('.', '/')}" for name in SHAPE_NAMES), "dashboard/tests/test_criterion_12"]:
+        for name in [*(f"tests/{name.replace('.', '/')}" for name in SHAPE_NAMES),
+                     *(f"dashboard/tests/{name}" for name in DASHBOARD_NAMES)]:
             (self.root / f"{name}.py").write_text(MARKER_LINE + "\n" + FIXTURE_TEST)
         shutil.copy2(REPO_ROOT / "tests/test_always_run_set.py", self.root / "tests")
         self.gate("--only", "precheck", expect=0)

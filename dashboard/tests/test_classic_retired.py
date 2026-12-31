@@ -7,6 +7,9 @@ Commands retired because Activity reads the same journal, `runner_exec.execution
 `runner_exec.executions`, which the classic area listed; the last test holds that.
 """
 
+# This module reads every page, script and server module of the dashboard, so no narrowed run may skip it (sd:16619).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import http.client

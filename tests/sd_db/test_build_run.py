@@ -1054,6 +1054,8 @@ class Stacked(Case):
         self.assertEqual(ended["outcome"], "blocked", ended)
         self.assertIn("stacked on feature/x: land by hand", ended["blocked"])
         self.assertIn("https://github.com/fixture/repo/pull/7", ended["blocked"])
+        run = self.db.execute("SELECT branch, authored_head FROM runner_run").fetchone()
+        self.assertEqual(run["authored_head"], support.git(self.repo, "rev-parse", run["branch"]), "a person lands it, so its tip is kept")
         [review] = self.calls("sd-review")
         self.assertEqual(review["argv"][review["argv"].index("--base") + 1], feature, review["argv"])
         self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
@@ -7587,6 +7589,10 @@ class Supervise(Case):
         """Pack sd:9183: build 1105's suite hit the 120 s Bash default and moved to the background."""
         self.assertIn("`timeout: 600000`", build_run.BRIEF)
         self.assertIn("never `run_in_background`", build_run.BRIEF)
+
+    def test_the_brief_names_the_sharded_run_for_a_long_module(self):
+        """sd:16620: a builder ran a 456-test class whole, was stopped at 20 minutes and left it to the lane."""
+        self.assertIn("`sd gate run --max-wait 240 -- env -u TEST_WORKERS make test SUITE=<module>`", build_run.BRIEF)
 
     def test_a_requeued_bundle_briefs_the_findings_sent_to_its_branch(self):
         """Pack sd:6020: Send to builder writes a finding note and queues the bundle again; the fresh builder's brief

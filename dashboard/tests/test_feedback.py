@@ -4,6 +4,9 @@ The item is filed first and the snapshot stored after it, so each way the snapsh
 a page's own markup, so its GET must carry the policy that keeps it from running anything.
 """
 
+# This module checks a table against the package's files, so no narrowed run may skip it (sd:16619).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import itertools

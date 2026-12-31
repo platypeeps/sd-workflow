@@ -330,14 +330,14 @@ class PreviewCase(ScreenCase):
                                 (f"lane:v1:{repository}:{ident}", NOW, json.dumps(body)))
 
     def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
-               scope=teammate.SCOPE, status="done", work="/w", step="building"):
+               scope=teammate.SCOPE, status="done", work="/w", step="building", head=None):
         held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent, run_count) VALUES (?, 'author', ?, ?, ?, 1)",
                                        (item, status, scope, parent)).lastrowid
         if parent is None:
             self.connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, "
-                "released_at, outcome, step) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?, ?)",
-                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome, step))
+                "released_at, outcome, step, authored_head) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome, step, head))
         return held
 
     def switch(self, value):
@@ -781,6 +781,9 @@ class TheSize(PreviewCase):
         self.git("commit", "-qm", "feat: more", cwd=where)
         return where
 
+    def tip(self, ref):
+        return subprocess.run(["git", "rev-parse", ref], cwd=self.main, check=True, capture_output=True, text=True).stdout.strip()
+
     def size(self, item=None):
         return self.panel(item)["size"]
 
@@ -850,7 +853,8 @@ class TheSize(PreviewCase):
         repo = "~/main"
         upsert_repo(self.connection, repo, remote="git@github.com:Example/third.git")
         ended = datetime.fromisoformat(NOW) - timedelta(days=4)
-        self.run_of(self.train, "one", repo=repo, created=ended.isoformat(), released=ended.isoformat(), outcome="done", work=work)
+        self.run_of(self.train, "one", repo=repo, created=ended.isoformat(), released=ended.isoformat(), outcome="done", work=work,
+                    head=self.tip("one"))
 
         def lands(message, days):
             at = (ended + timedelta(days=days)).isoformat()
@@ -868,11 +872,12 @@ class TheSize(PreviewCase):
         waits(["one"], "too_big")  # main names the item only before the run ended
         self.run_of(self.train, "two", repo=repo, created=ended.isoformat(), released=ended.isoformat(), outcome="blocked")
         lands(f"feat: two\n\nRefs: sd:{self.train}", 1)
-        merged = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.main, check=True, capture_output=True, text=True).stdout.strip()
         self.entry("two", "merged", item=self.train, branch="two", repository="example/third", at=ended.isoformat(),
-                   finished_at=(ended + timedelta(days=1)).isoformat(), merge_commit=merged)
-        waits(["one"], "too_big")  # the lane landed that commit for the item's other branch
+                   finished_at=(ended + timedelta(days=1)).isoformat(), merge_commit=self.tip("HEAD"))
+        waits(["one"], "too_big")  # a commit that names the item and holds none of the run's work
+        self.git("merge", "-q", "--squash", "kept-one")
         lands(f"feat: batch of changes\n\nIt carries a slice of (sd:{self.train}).", 1)
+        self.assertEqual((self.main / "one é.txt").read_text(), "line\n" * 5, "main has the run's work")
         waits([], "fine")
         self.assertEqual(self.rows(), [])
         for ref in ("refs/heads/one", "refs/remotes/origin/one"):
@@ -885,6 +890,59 @@ class TheSize(PreviewCase):
         work.rmdir()
         with mock.patch.object(pack_module("sd_review_material"), "read_git_material", side_effect=ValueError("no answer")):
             waits(["one"], "too_big")  # an unread repository is no proof
+
+    def test_a_commit_that_only_names_the_item_lands_no_branch(self):
+        """sd:16624: main holds the run's own tip, or the lines it changed, before its slice waits no longer."""
+        work = self.tree("one", 20)
+        (work / "kept").write_text("kept by one\n")
+        (work / "pixel.bin").write_bytes(bytes(range(256)))
+        (work / "one é.txt").chmod(0o755)
+        small = {f"small-{number}": "a\nb\n" for number in range(10)}
+        for name, text in small.items():
+            (work / name).write_text(text)
+        self.git("add", ".", cwd=work)
+        self.git("commit", "-qm", "feat: the rest", cwd=work)
+        head, start = self.tip("one"), self.tip("main")
+        upsert_repo(self.connection, "~/main", remote="git@github.com:Example/third.git")
+        ended = (datetime.fromisoformat(NOW) - timedelta(days=4)).isoformat()
+        self.run_of(self.train, "one", repo="~/main", created=ended, released=ended, outcome="done", work=work, head=head)
+        self.git("worktree", "remove", "--force", str(work))
+        self.git("branch", "-D", "one")
+
+        def waits(*landed, named=f"sd:{self.train}"):
+            """Whether the slice waits once main has one commit for each of `landed`: files of the run's, or a text for each file."""
+            self.git("reset", "-q", "--hard", start)
+            for files in landed:
+                if isinstance(files, tuple):
+                    self.git("checkout", head, "--", *files)
+                else:
+                    for name, text in files.items():
+                        (self.main / name).write_text(text)
+                self.git("add", ".")
+                self.git("commit", "-qm", f"feat: more\n\nRefs: {named}")
+            return [one["title"] for one in self.panel()["slices"] if one["state"] == "waiting"] == ["one"]
+
+        rest = ("one é.txt", "kept", "pixel.bin")
+        everything = (*rest, *small)
+        self.assertTrue(waits({"other": "line\n" * 20}), "it touches none of the run's files")
+        self.assertTrue(waits({"one é.txt": "else\n" * 20, "kept": "other\n", "pixel.bin": "x"}), "the same files, other lines")
+        self.assertTrue(waits(("one é.txt",)), "a file of the run is on no commit")
+        self.assertTrue(waits(everything, named="none"), "no commit names the item")
+        self.assertFalse(waits(everything))
+        self.assertFalse(waits(rest, tuple(small)), "in two commits")
+        for left, waiting in ((4, False), (5, True)):  # of its 42 changed lines: the patch's own headers are none (sd:16624)
+            with self.subTest(left=left):
+                self.assertEqual(waits(rest, {**small, **{f"small-{number}": "a\n" for number in range(left)}}), waiting)
+        self.assertTrue(waits(everything[1:], {"one é.txt": "line\n" * 20}), "its mode is not on main")
+        self.assertTrue(waits(("one é.txt", "kept", *small), {"pixel.bin": "x"}), "its binary file is another one on main")
+        self.assertFalse(waits(everything, {"one é.txt": "else\n"}), "changed again since")
+        self.git("reset", "-q", "--hard", start)
+        self.git("merge", "-q", "--no-ff", "-m", "chore: a merge that names no item", head)
+        self.assertEqual(self.size()["state"], "fine", "main holds the tip itself")
+        for unread in (None, "", "f" * 40, "--all"):
+            with self.subTest(unread=unread):
+                self.connection.execute("UPDATE runner_run SET authored_head = ?", (unread,))
+                self.assertTrue(waits(everything), "with no tip to read, nothing proves it landed")
 
     def test_a_lane_entry_with_no_run_counts_its_branch(self):
         """sd:16438: a branch queued by hand has no run, and its lines counted as none."""

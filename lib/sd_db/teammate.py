@@ -34,6 +34,7 @@ from typing import Literal
 from . import build, reads
 from .database import transaction
 from .errors import SdDbError
+from .repos import branch_tip
 from .runner import IN_SESSION, restoration_pending
 from .writes import add_note, create_build
 from .writes import now as clock
@@ -422,14 +423,19 @@ def beat(connection, item: int) -> str:
 def end(connection, item: int, *, reason: str = "") -> str:
     """End and release the open teammate run that holds `item`, `done`, in one write; the run's id.
 
-    The one release: the items keep their status.
+    The one release: the items keep their status. Its branch's tip stays on the row (sd:16624): once the branch is
+    deleted, only that tells what the run built.
     """
     detail = reason.strip() or "ended by its lead"
+    run = connection.execute("SELECT * FROM runner_run WHERE id = ?", (_open(connection, item),)).fetchone()
+    tip = branch_tip(run["repo"], run["branch"])  # git runs before the write lock is taken
     with transaction(connection):
-        run = connection.execute("SELECT * FROM runner_run WHERE id = ?", (_open(connection, item),)).fetchone()
+        if _open(connection, item) != run["id"]:
+            raise TeammateRefused(f"another teammate run took item {item} meanwhile; end it again")
         stamp = clock()
-        connection.execute("UPDATE runner_run SET outcome = 'done', detail = ?, released_at = ?, updated_at = ? "
-                           "WHERE id = ?", (detail, stamp, stamp, run["id"]))
+        connection.execute("UPDATE runner_run SET outcome = 'done', detail = ?, released_at = ?, updated_at = ?, "
+                           "authored_head = ? WHERE id = ?",
+                           (detail, stamp, stamp, tip, run["id"]))
         for member in members(connection, run["build"]):
             connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ? AND status = ?",
                                (stamp, detail, member["id"], STATUS))
