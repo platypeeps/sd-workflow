@@ -25,11 +25,6 @@ The actions in `SESSIONS`, and the herdr branch of `credentials.signin`, go with
 | skill.adopt        | an owner/repo[/path] source                  | claude adopts it with `sd-skill-adopt`, herdr |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
-| studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
-| studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
-| studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`; for   |
-|                    |                                              | `film`, its film project's `render` script    |
-| studio.session     | a Studio project                             | claude in herdr, a note on its item           |
 
 A step is bounded (`Step.seconds`), and its output is kept to its last `OUTPUT_CHARS` characters. The answer is
 `{action, line, exit, output, cut}` for a step that ran, whatever its exit. A refusal before the step ran is a
@@ -614,17 +609,8 @@ ACTIONS = {
 }
 
 
-def _studio():
-    from . import studio
-
-    ACTIONS.update(studio.ACTIONS)
-
-
-_studio()
-
-
 #: The actions whose step is a claude session in herdr: each goes with the Sessions plugin (sd:16358).
-SESSIONS = {"skill.run", "skill.adopt", "studio.session"}
+SESSIONS = {"skill.run", "skill.adopt"}
 
 
 def _all() -> dict:

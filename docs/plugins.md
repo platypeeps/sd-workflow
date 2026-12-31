@@ -160,7 +160,7 @@ Without `plugin`, a run is in no budget and on no list, so always pass it.
 
 Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.
 A plugin's own command also imports the pack's command modules, such as `sd_lib`.
-The table lists what the public plugin repository and the writing plugin's Run actions import today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
+The table lists what the public plugin repository, the writing plugin's Run actions and the Studio plugin import today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
 A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
 `plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
@@ -168,10 +168,11 @@ A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|
-| `sd_dashboard` | `adversarial`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
+| `sd_dashboard` | `adversarial`, `designs`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `pack_module`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
 | `sd_dashboard.adversarial` | `source_reviews` |
 | `sd_dashboard.claude_env` | `SHELL_ENV` |
 | `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
+| `sd_dashboard.designs` | `SEGMENT`, `resolve` |
 | `sd_dashboard.documents` | `PUBLISHED`, `REPO_ROOT`, `config_dir`, `pipe_lines`, `roots`, `within` |
 | `sd_dashboard.documents_screen` | `views` |
 | `sd_dashboard.management_screen` | `LOG_BYTES`, `job_log`, `log_tail`, `unreadable` |
@@ -204,12 +205,13 @@ A name with a leading underscore is private.
 | `sd_db.records` | `MissingItem`, `edit_row`, `get_row`, `list_rows`, `rules_for` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
 | `sd_db.runner_exec` | `open_output` |
+| `sd_db.sources.vault` | `SOURCE` |
 | `sd_db.untrusted` | `RULE`, `wrap` |
-| `sd_db.workflow` | `AREAS`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
+| `sd_db.workflow` | `AREAS`, `MissingItem`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
 | `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `record_state`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
 | `sd_db.writing` | `mirror_texts`, `piece_out`, `piece_parked` |
 | `sd_fleet` | `agents_placeholder`, `owner_slug` |
-| `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root` |
+| `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `GroupTimeout`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root`, `run_group` |
 | `sd_workflow_files` | `yaml_uncommented` |
 
 ## Interface versions

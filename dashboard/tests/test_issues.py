@@ -1302,6 +1302,17 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual((r["rows"], r["on"]), (list(range(151, 161)), "iss:github:example/project#155"))
         self.assertEqual((r["text"], r["url"]), (None, None), "a row the text hides is not selected")
 
+    def test_a_reload_of_a_ticket_both_lists_hold_keeps_it_selected_on_its_intake_page(self):
+        """sd:16585: Your tickets' read selected it before Intake had its rows; Intake then drew page 1 and cleared it."""
+        far = self.MANY[54]
+        out = self.run_page(self.PICK + self.PAGER + f"let SEL = null, ROW = 'iss:{far['key']}'; C.select = id => {{ SEL = ROW = id; }};"
+                            " C.selected = () => SEL ? C.get(SEL) : undefined; window.shell.row = () => ROW;"
+                            " show('intake'); await flush(); R.on = SEL; R.url = ROW; R.rows = seen(); await turn(1); R.turned = SEL;",
+                            issues_rows=[far], intake_rows=self.MANY)["R"]
+        self.assertEqual((out["on"], out["url"]), (f"iss:{far['key']}", f"iss:{far['key']}"))
+        self.assertEqual(out["rows"], list(range(151, 161)))
+        self.assertIsNone(out["turned"], "a page turn still takes it off the screen")
+
     def test_a_ticket_selected_on_your_tickets_is_deselected_as_intake_opens_without_it(self):
         """Review of sd:16106: a ticket on Intake's page 2, selected on Your tickets, stayed selected as Intake opened at page 1."""
         far = self.MANY[54]

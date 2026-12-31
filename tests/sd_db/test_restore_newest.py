@@ -1065,6 +1065,16 @@ class RefreshCopy(Case):
                 preview_copy.refresh_copy([self.nas], target)
         self.assertEqual(self.items(self.home), ["only", "after the snapshot"])
 
+    def test_the_refresh_refuses_a_hard_link_past_a_folder_it_would_make(self):
+        """sd:16585: the check could not reach the link until the refresh made the missing folder, then wrote the live file."""
+        self.mirror(self.snapshot(NOW, title="only"))
+        create_item(self.open(), kind="task", title="after the snapshot")
+        self.copy.parent.mkdir()
+        os.link(self.home / ".local/share/sd/sd.db", self.copy.with_name("hard.db"))
+        with self.assertRaisesRegex(BackupError, "is the live database"):
+            preview_copy.refresh_copy([self.nas], self.copy.parent / "missing" / ".." / "hard.db")
+        self.assertEqual(self.items(self.home), ["only", "after the snapshot"])
+
 
 @hub_only
 class NewestRestorable(Case):

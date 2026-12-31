@@ -476,9 +476,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   document.addEventListener('DOMContentLoaded', () => {
     register();
     document.addEventListener('shell:open', e => { const id = String(e.detail || ''); if (id.startsWith('iss:')) details(id); });
-    // A page opened with ?row=iss:… shows its row once a read lists it.
-    ['issues:read', 'intake:read'].forEach(t => document.addEventListener(t, () => { const id = window.shell.row(); if (!id?.startsWith('iss:') || !rowOf(id)) return;
-      if (reveal(id)) details(id, false); else window.shell.commands.select(null); }));
+    // A page opened with ?row=iss:… shows its row once a read lists it: on intake:read, which github.js sends right after
+    // issues:read. Selected at the first, a ticket both lists hold was cleared as Intake drew page 1 (sd:16585).
+    document.addEventListener('intake:read', () => { const id = window.shell.row(); if (!id?.startsWith('iss:') || !rowOf(id)) return;
+      if (reveal(id)) details(id, false); else window.shell.commands.select(null); });
   });
   window.issues = { file, details, register };
 })();

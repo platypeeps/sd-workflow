@@ -30,7 +30,8 @@ from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "dashboard"))
-from sd_dashboard.sample_remote import CODEX  # noqa: E402 - the sample's stand-in reviewer
+with mock.patch.dict(os.environ):  # `sd_dashboard` turns Git's optional locks off for its own process
+    from sd_dashboard.sample_remote import CODEX  # the sample's stand-in reviewer
 
 README = ROOT / "README.md"
 CLONE = re.compile(r"^git clone https://github\.com/platypeeps/sd-workflow (\S+)$", re.M)
