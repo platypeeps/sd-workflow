@@ -1,5 +1,5 @@
 // Facets (sd:16400): a view of Jobs, one row per installed job and one column per facet a standing job should state, from
-// /api/health/jobs (job_facets.py reads the job's file). Cadence and status are launchd's, worded here with health.js's own
+// /api/jobs/schedules (job_facets.py reads the job's file). Cadence and status are launchd's, worded here with health.js's own
 // functions, so this script loads after it. A dashed box is a gap, a glyph is something to look at. Read-only.
 (() => {
   const { html, put, plural, cells } = window.markup;
@@ -122,7 +122,7 @@
   const job = j => ({ ...j, id: `facets:${j.name}`, ai: typeof j.ai === 'boolean' ? j.ai : null, about: typeof j.about === 'string' ? j.about : '',
     facets: Object.fromEntries(FACETS.map(([id]) => [id, facet(() => (id === 'cadence' ? (j.schedule === null || Array.isArray(j.schedule)) && cadence(j) : id === 'status' ? status(j) : j.facets[id]))])) });
   function adopt(doc) {
-    const s = doc.schedules || {}, source = '/api/health/jobs', all = Array.isArray(s.jobs) ? s.jobs : null;
+    const s = doc.schedules || {}, source = '/api/jobs/schedules', all = Array.isArray(s.jobs) ? s.jobs : null;
     JOBS = (all || []).filter(j => j && typeof j.name === 'string' && j.name).map(job);
     const bad = (all || []).length - JOBS.length;
     known = !!all && (!bad || JOBS.length > 0); read = doc.read || ''; clock();
@@ -149,7 +149,7 @@
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
     clock(); address(); // another view of the page wrote its own query
     if (reader) { select(selected); reader.load(); return; } // a retry on Schedules may have changed a row
-    reader = window.shell.read({ source: '/api/health/jobs', what: 'the jobs', slot: 'state-facets', active: shown,
+    reader = window.shell.read({ source: '/api/jobs/schedules', what: 'the jobs', slot: 'state-facets', active: shown,
       adopt, clear: () => { JOBS = []; known = false; read = ''; clock(); }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
     reader.load();
   });

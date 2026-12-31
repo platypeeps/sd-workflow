@@ -29,7 +29,16 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
-from sd_db import build, connect, pr_attention, repos, teammate, upsert_repo, writes
+from sd_db import (
+    activity_reads,
+    build,
+    connect,
+    pr_attention,
+    repos,
+    teammate,
+    upsert_repo,
+    writes,
+)
 from sd_db.database import transaction
 from sd_db.migrate import initialise
 from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
@@ -321,14 +330,14 @@ class PreviewCase(ScreenCase):
                                 (f"lane:v1:{repository}:{ident}", NOW, json.dumps(body)))
 
     def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
-               scope=teammate.SCOPE, status="done", work="/w"):
-        held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent) VALUES (?, 'author', ?, ?, ?)",
+               scope=teammate.SCOPE, status="done", work="/w", step="building"):
+        held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent, run_count) VALUES (?, 'author', ?, ?, ?, 1)",
                                        (item, status, scope, parent)).lastrowid
         if parent is None:
             self.connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, "
-                "released_at, outcome) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?)",
-                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome))
+                "released_at, outcome, step) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?, ?)",
+                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome, step))
         return held
 
     def switch(self, value):
@@ -438,6 +447,55 @@ class ThePanel(PreviewCase):
         self.assertEqual(sorted(self.slices()), [
             ("building", "four", ""), ("building", "seven", ""), ("landed", "feat: f", ""), ("lane", "feat: a", "running"),
             ("waiting", "five", "built, not in the lane"), ("waiting", "three", "built, not in the lane")])
+
+    def test_a_blocked_build_with_commits_waits_after_its_supervisor_exits(self):
+        """A build enters review only with a commit, so a run that ended there, or later, holds work to land."""
+        self.served()
+        ended = {"scope": build.SCOPE, "status": "blocked", "released": "2026-01-01T01:00:00+00:00"}
+        for step in ("claimed", "worktree", "building", "reviewing", "fixing", "enqueuing"):
+            self.run_of(self.train, step, step=step, outcome="blocked", **ended)
+        self.run_of(self.train, "lost", step="reviewing", outcome="interrupted", **ended)  # its second loss blocks the build
+        self.run_of(self.train, "landed", step="enqueuing", outcome="blocked", **ended)
+        self.entry("a", "merged", item=self.train, branch="landed", finished_at="2026-01-02T01:00:00Z")  # enqueued by hand
+        self.assertEqual(sorted(self.slices()), [("landed", "feat: a", ""), *(
+            ("waiting", name, "built, not in the lane") for name in ("enqueuing", "fixing", "lost", "reviewing"))])
+
+    def test_a_branch_with_no_diff_holds_no_slice(self):
+        """Its review refused an empty diff, so nothing waits to land, whatever an earlier run of the branch left."""
+        self.served()
+        blocked = {"scope": build.SCOPE, "status": "blocked", "step": "reviewing", "outcome": "blocked"}
+        self.run_of(self.train, "one", released="2026-01-01T01:00:00+00:00", **blocked)
+        empty = self.run_of(self.train, "one", created="2026-01-02T00:00:00+00:00", released="2026-01-02T01:00:00+00:00", **blocked)
+        self.connection.execute("UPDATE runner_run SET detail = ? WHERE build = ?", (
+            f"build run r ended at step reviewing: {activity_reads.NO_DIFF} at 0123456789ab: nothing to review; see /o", empty))
+        self.assertEqual(self.slices(), [])
+        # Fresh work on the branch is as old as itself, not as the runs that left nothing (lane review of build/sd-5252).
+        self.run_of(self.train, "one", created="2026-02-01T00:00:00+00:00")
+        [slot], _ = preview._slices(self.connection, {self.train}, activity_reads.item_runs(self.connection, [self.train]))
+        self.assertEqual((slot["state"], slot["since"]), ("building", "2026-02-01T00:00:00+00:00"))
+
+    def test_a_landed_members_slice_stays_landed_when_its_lead_runs_again(self):
+        """Lane review of build/sd-5252: a delivered member keeps its `run_count`, so its lead's later run is not its own."""
+        self.served()
+        lead = self.run_of(self.plain, "one", scope=build.SCOPE, step="enqueued", outcome="done", released="2026-01-01T01:00:00+00:00")
+        self.run_of(self.train, "one", scope=build.SCOPE, parent=lead)
+        self.entry("a", "merged", item=self.plain, slices=[self.train], branch="one", finished_at="2026-01-02T01:00:00Z")
+        self.connection.execute("UPDATE build SET run_count = 2, status = 'blocked' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, released_at, "
+            "outcome, step) SELECT id || '-again', build, 2, repo, branch, owner, work_path, retained_path, '2026-01-03T00:00:00+00:00', "
+            "updated_at, '2026-01-03T01:00:00+00:00', 'blocked', 'reviewing' FROM runner_run WHERE build = ?", (lead,))
+        self.assertEqual(self.slices(), [("landed", "feat: a", "")])
+
+    def test_a_cancelled_retry_leaves_the_failure_it_would_have_replaced(self):
+        self.served()
+        for branch, item in (("one", self.train), ("two", self.plain)):  # the retry may name another item of the branch
+            self.entry(f"{branch}-failed", "failed", item=self.train, branch=branch)
+            self.entry(f"{branch}-retry", "cancelled", item=item, branch=branch, at="2026-01-03T00:00:00Z")
+        self.run_of(self.train, "three", released="2026-01-01T01:00:00+00:00", outcome="done")
+        self.entry("three-dropped", "cancelled", item=self.train, branch="three")  # the operator took it out of the lane
+        self.assertEqual(self.slices(), [("waiting", "feat: one-failed", "failed in the lane"),
+                                         ("waiting", "feat: two-failed", "failed in the lane")])
 
     def test_a_side_branch_is_a_slice_of_the_branch_it_merges_into(self):
         """`teammate start --into`: the side branch lands with its bundle, as `teammate.unlanded` reads it."""
@@ -667,6 +725,19 @@ class TheControls(PreviewCase):
             self.assertEqual((len(found["turns"]), found["restart"]), (5, ""))
             self.press("off")
             self.assertIn("kickstart", self.panel()["restart"], "it is still served until the next one")
+            # Its last slice landed and its preview stopped: nothing names it and it cannot start, but it is served.
+            self.declare(self.checkout, {"kind": "none"})
+            self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.train,))
+            found = self.panel() or {}
+            self.assertEqual((found.get("state"), self.offered() if found else None), ("none", []))
+            self.assertIn("kickstart", found["restart"])
+        self.assertIsNone(self.panel(), "the restart hid the page, so nothing is left to say")
+
+    def test_a_pages_further_addresses_are_named(self):
+        """`Page.more`: a row's own page turns on with the page it belongs to."""
+        page = pages.Page("Trial", ("/trial", "/try"), "a.html", "", more=((r"/trial/[0-9]+", "b.html"),), preview=self.train)
+        with mock.patch.dict(pages.OFF, {"trial": page}):
+            self.assertEqual(preview._turns(self.train)[0], ["the page Trial at /trial, /try, /trial/[0-9]+"])
 
     def test_a_plugins_part_with_no_page_counts_and_names_no_address(self):
         """A part (sd:16358) has writes and no route: `pages.PARTS` holds it once it is served, `pages.OFF` until then."""

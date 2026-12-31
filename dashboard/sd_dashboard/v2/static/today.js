@@ -61,14 +61,16 @@ window.TODAY_PINNED = [];
   const BRIEFS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
   // sd:16357: with the Decide plugin off no link goes to it.
   const DECIDE = !window.SHELL_PAGES || !!window.SHELL_PAGES.Decide;
+  // sd:16360: Jobs is a built-in plugin; with it off its jobs and reports stay here, with their commands and no link.
+  const JOBS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Jobs;
   if (!DECIDE) document.getElementById('foot-decide').remove();
   // sd:16361: and the Machines plugin.
   const MACHINES = !window.SHELL_PAGES || !!window.SHELL_PAGES.Machines;
   if (!MACHINES) document.getElementById('foot-machines').remove();
   // The Activity plugin's (sd:16359): off, nothing answers /api/activity, so the Timeline draws none of its lanes and reads none.
   const ACTIVITY = !window.SHELL_PAGES || !!window.SHELL_PAGES.Activity;
-  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', MACHINES ? '/machines#view=sessions' : '', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
-    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
+  const SRC = { jobs: ['Jobs', 'activity', JOBS ? '/jobs#view=jobs' : '', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', MACHINES ? '/machines#view=sessions' : '', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', JOBS ? '/jobs#view=reports' : '', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
     report: 'report', mail: 'mail thread', lane: 'lane entry', flaky: 'flaky head', group: 'group', triage: 'decision queues' };
@@ -226,10 +228,10 @@ window.TODAY_PINNED = [];
     });
     runs.forEach(b => found.set(`run:${b.run}`, { obj: { type: 'build run', label: `Build run ${b.run}` }, draw: () => runDetails(b) }));
     (T.landed || []).forEach(m => found.set(`landed:${m.item}`, { obj: { type: 'delivered item', label: m.what, item: m.item }, draw: () => landedDetails(m) }));
-    [['jobs', 'Job', '/jobs#view=jobs', 'Schedules'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
+    [['jobs', 'Job', SRC.jobs[2], 'Schedules'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
       .filter(m => !ALL.has(m.id)).forEach(m => found.set(m.id, { obj: { type: 'day mark', label: m.what }, draw: () => html`<p class="kind"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${kind} · not listed</p>
         <h2>${m.what}</h2><dl><dt>At</dt><dd>${whenAt(m.at)}</dd></dl>
-        <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p><p><a href="${href}">Open ${where}</a></p>` })));
+        <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p>${href ? html`<p><a href="${href}">Open ${where}</a></p>` : ''}` })));
     return found;
   }
   function liveDetails(item, rows, b, n) {
@@ -294,7 +296,7 @@ window.TODAY_PINNED = [];
           ? html`<b>${n('lane')}</b> stuck<small>${L.merging ?? 0} merging · ${L.next ?? 0} next${flaky(rows) ? ` · ${flaky(rows)} flaky` : ''}${L.unread ? ` · ${L.unread} not read` : ''}</small>`
           : html`<b>${flaky(rows)}</b> flaky<small>0 stuck · ${L.merging ?? 0} merging · ${L.next ?? 0} next${L.unread ? ` · ${L.unread} not read` : ''}</small>`)
         // sd:14703: the pr-attention group counts its reports, as the Lane lamp counts the flaky group's heads.
-        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more on Reports</small>` : ''}`
+        : s === 'reports' ? html`<b>${rows.reduce((c, r) => c + (r.group ? r.members.length : 1), 0)}</b> open${DOC.problems_more ? html`<small>${DOC.problems_more}${DOC.problems_capped ? '+' : ''} more${JOBS ? ' on Reports' : ''}</small>` : ''}`
         : s === 'pulls' ? html`<b>${rows.length}</b> for you`
         : s === 'mail' ? html`<b>${rows.length}</b> waiting${DOC.mail_more || unread.length ? html`<small>${DOC.mail_more ? `${DOC.mail_more} more in Gmail` : ''}${DOC.mail_more && unread.length ? ' · ' : ''}${unread.length ? `${plural(unread.length, 'repo')} not read` : ''}</small>` : ''}`
         : html`<b>${rows.length}</b> to tidy<small>${n('ahead')} ahead · ${n('dirty')} dirty${n('pinned') ? ` · ${n('pinned')} pinned` : ''}</small>`);
@@ -1030,12 +1032,13 @@ window.TODAY_PINNED = [];
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:16451: the stop, every repository's pause ("*"), drawn on an unread state too: the server takes it whatever
-    // this read saw. Its line says who, when and why, and lists what still runs, which finishes.
-    const stop = pk && pk.stop, stopBtn = pk ? html`<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. What runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
+    // this read saw. Its line says who, when and why, and lists what still runs, which finishes, or ends where the stop
+    // ends it too (sd:16550). While what runs finishes, the second choice stays on offer.
+    const stop = pk && pk.stop, stopBtn = pk ? html`${stop && !stop.now ? html`<button class="btn quiet sm" type="button" data-pause="now" data-repo-path="*" title="End each build, draft and lane check that still runs."${QV.busy ? html` disabled` : ''}>Stop everything now</button>` : ''}<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. You choose if what runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
     const held = $('queue-stop'), left = (stop && stop.running) || [], waits = left.filter(r => !r.started).length, run = left.length - waits;
     held.hidden = !stop;
-    put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${!stop.running ? `What still runs was not read: ${stop.unread}.`
-      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : ''}</li>`)}</ul>`
+    put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${stop.now ? `${stop.now} ended what ran too; Resume starts it again. ` : ''}${!stop.running ? `What still runs was not read: ${stop.unread}.`
+      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started || r.ending ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.ending ? ' It stops at its next check, within minutes.' : r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : r.first ? ` End it: ${r.first}.` : ''}</li>`)}</ul>`
         : 'Nothing still runs.'}` : html``);
     // sd:15969 (operator 2026-12-26), sd:16123: Show opens with Parked, then Suggested; then the list that is no step of
     // the work. sd:13784: External last. Auto-pickup and the stop close the row, at its right end (shell.css). The view menu is row 1's.
@@ -1107,13 +1110,22 @@ window.TODAY_PINNED = [];
     shell.view.count('queue', active);
   }
   // sd:11820: Pause or Resume one repo's builds, or every one's ("*", sd:16451), bound to the paused setting the read saw.
+  // Stop all builds asks what happens to what runs (sd:16550): finish first, or end it now.
   async function pauseAct(b) {
     if (!QV.built || !QV.built.pickup) return;
     const on = b.dataset.pause === 'resume', all = b.dataset.repoPath === '*';
+    let now = b.dataset.pause === 'now';
+    if (all && !on) {
+      const ends = 'Stop everything now ends each running build, draft and lane check. Commits and worktrees stay, and Resume starts them again. A merge that began finishes; a live session or a teammate builder is listed, not ended.';
+      const { yes, values } = await shell.ask({ title: now ? 'Stop everything now?' : 'Stop all builds?', body: now ? ends : `Nothing new starts on any machine until Resume. ${ends}`,
+        ok: 'Stop', keep: 'Cancel', danger: true, fields: now ? [] : [{ name: 'running', label: 'What runs', options: [{ value: 'finish', label: 'Finish ongoing work' }, { value: 'now', label: 'Stop everything now' }] }] });
+      if (!yes) return;
+      now = now || values.running === 'now';
+    }
     QV.busy = true; queueView();
     try {
-      await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath });
-      qSaid = { ok: true, text: on ? 'Builds resumed.' : all ? 'Every build stopped.' : 'Builds paused: queued builds wait for Resume.' };
+      await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath, ...(now ? { now } : {}) });
+      qSaid = { ok: true, text: on ? 'Builds resumed.' : now ? 'Every build stopped; what runs ends now.' : all ? 'Every build stopped. What runs finishes.' : 'Builds paused: queued builds wait for Resume.' };
     } catch (err) {
       qSaid = { ok: false, text: `Builds not ${on ? 'resumed' : all ? 'stopped' : 'paused'}: ${err.message}` };
     }
@@ -1574,7 +1586,7 @@ window.TODAY_PINNED = [];
         const more = t > now ? '' : t !== last ? 'Result not kept: launchd holds only the last one' : j.why ? `Why: ${j.why}` : '';
         marks.push({ band: 'job', arc: [Math.max(0, m - DIAL_SLOT), Math.min(1440, m + DIAL_SLOT)], cls: t === last && failed ? 'd-job failed' : 'd-job', at: t, past: t <= now,
           g: t > now || (t === last && j.state === 'running') ? 'queued' : t !== last ? '' : failed ? 'warning' : ok ? 'ok' : 'caution',
-          more, title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/jobs#view=jobs' }); });
+          more, title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: SRC.jobs[2] }); });
     });
     ((hasCalendar() && AG.doc || {}).rows || []).forEach(e => {
       const answer = { declined: 'declined', tentative: 'maybe', needsAction: 'not answered' }[e.response] || '', no = e.response === 'declined';
@@ -1636,7 +1648,7 @@ window.TODAY_PINNED = [];
     const often = ((DOC.jobs_day || {}).rows || []).filter(j => !j.slots.length).length, fold = (said, list) => list.length
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
     const key = html`<ul class="dial-key" aria-label="Bands, outside in">${cal ? html`<li>${unread.meet ? dialSaid(ag && ag.state === 'partial' ? 'Meetings, in part' : 'Meetings were not read', unread.meet) : html`Meetings: Calendar, read <time datetime="${ag.read}">${clockAt(ag.read)}</time>`}</li>` : ''}
-      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} on Jobs, not drawn` : ''}`}</li>
+      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} ${JOBS ? 'on Jobs, ' : ''}not drawn` : ''}`}</li>
       <li>${unread.run ? dialSaid(`${(DOC.builders || {}).error ? 'Builder' : 'Finished builder'} runs were not read`, unread.run) : 'Builders: start to end, or to due while one runs'}</li></ul>`;
     const quiet = !marks.length && !unread.run && !unread.job && !unread.meet;
     put($('dial-side'), quiet ? html`<p class="dial-empty"><b>Nothing on the day yet.</b> No ${cal ? 'meeting, ' : ''}job slot or builder run.</p>${key}`
@@ -1884,7 +1896,7 @@ window.TODAY_PINNED = [];
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
       { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
-        primary: o => o.group !== 'group:late', cli: () => 'sd today',
+        primary: o => o.group !== 'group:late', when: o => o.group !== 'group:pr-attention' || JOBS || 'the Jobs plugin is off, and its Reports hold these', cli: () => 'sd today',
         run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/jobs?job=pr-attention#view=reports' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per member; each member comes back on its own after a week or by Unsnooze.`,

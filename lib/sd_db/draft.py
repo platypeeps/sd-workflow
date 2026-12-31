@@ -333,9 +333,10 @@ def end(connection, ident: str, outcome: str, detail: str) -> dict | None:
     A `LOSSES` outcome retries once; `blocked` (an unparsed or failed reply)
     blocks the build, with no note, and holds the run until the reap
     reads its supervisor gone; `build.RATE_LIMITED` queues it again and
-    holds its host, as a build run's does (sd:9938).
+    holds its host, as a build run's does (sd:9938); `cancelled`, the
+    emergency stop's, queues it again (sd:16550).
     """
-    if outcome not in ("blocked", build.RATE_LIMITED, *LOSSES):
+    if outcome not in ("blocked", "cancelled", build.RATE_LIMITED, *LOSSES):
         raise build.BuildRefused(f"no draft outcome {outcome!r}")
     with transaction(connection):
         if connection.execute("UPDATE runner_run SET outcome = ?, detail = ?, updated_at = ? WHERE id = ? "
@@ -392,6 +393,15 @@ def _settle(connection, read: dict, *, block: str | None = None, quiet: bool = F
             add_note(connection, build_row["item"], "comment",
                      f"Draft run {ident} hit the builder account's usage limit; build {build_row['id']} "
                      f"queued again; {host} drafts from {until}")
+        elif running and (row["outcome"] == "cancelled" or build.stop_marked(row["cancel_requested"])):
+            # The emergency stop ended it: no loss, and Resume drafts it again at its place (sd:16550).
+            connection.execute("UPDATE runner_run SET outcome = ? WHERE id = ?", (build.STOPPED, ident))
+            connection.execute("UPDATE build SET status = 'queued', started = NULL, ended = NULL, "
+                               "result = NULL WHERE id = ?", (build_row["id"],))
+            add_note(connection, build_row["item"], "comment",
+                     f"Draft run {ident} was {row['cancel_requested'] or row['detail']}; "
+                     f"build {build_row['id']} starts again at Resume")
+            return {"run": ident, "outcome": build.STOPPED, "retry": None, "blocked": None}
         elif row["outcome"] in LOSSES and running:
             marks = ", ".join("?" for _ in LOSSES)
             losses = connection.execute(f"SELECT COUNT(*) FROM runner_run WHERE build = ? AND outcome IN ({marks})",

@@ -16,6 +16,8 @@ addEventListener('DOMContentLoaded', () => {
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   // build: capture files through the shell's default capture (sd:3520): POST /api/items, as Today and Tasks do.
 
+  if (window.SHELL_PAGES && !window.SHELL_PAGES.Jobs) document.getElementById('status-mail').remove(); // sd:16360: Jobs off
+
   // ---------- Data (build) ----------
   // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
   let BRIEFS = [], SOURCES = [], READ = null, READER = null, LOADED = false;

@@ -43,10 +43,13 @@ from sd_lane_base import (
     Ship,
     Stop,
     freeze_of,
+    gate_red,
     hub_database,
     lands_alone,
     lane_base,
     lane_git,
+    probed_group,
+    probing,
     publish_git,
     read_queue,
     refresh_waiting,
@@ -55,6 +58,7 @@ from sd_lane_base import (
     runner_write,
     stamp_now,
     stop_of,
+    stopped_now,
     this_host,
     update,
 )
@@ -243,7 +247,7 @@ class SpeculativeGate(threading.Thread):
 
     def __init__(self, target: Callable[[], None], name: str, follower: tuple[str, str] = ("", ""),
                  chain: tuple[str, ...] = (), deadline: float = math.inf) -> None:
-        super().__init__(target=target, name=name)
+        super().__init__(target=self.gate_until_stopped, args=(target,), name=name)
         self.follower, self.chain = follower, chain  # the gated entry's (id, head); the ids predicted to land first
         self.deadline = deadline  # read as the gate launches: one past it runs none (sd:9899)
         self.why = "the run stopped, so it ended this gate (sd:3361)"
@@ -252,6 +256,17 @@ class SpeculativeGate(threading.Thread):
         self.group: int | None = None
         self.below: dict[int, sd_lib.Table | None] = {}  # each group's read before its first signal (pack sd:9392)
         self.guard = threading.RLock()  # `signal_gate` may run in a SIGTERM handler while this thread holds it
+
+    def gate_until_stopped(self, target: Callable[[], None]) -> None:
+        """`target`, its gate ended once the operator stops everything now (sd:16550)."""
+        def end_if_stopped() -> bool:
+            why = stopped_now()
+            if why:
+                self.why = why
+                self.signal_gate(signal.SIGTERM)
+            return bool(why)
+        with probing(end_if_stopped):
+            target()
 
     def started(self, group: int | None) -> None:
         """Record the gate's group, or None as it ends; one that starts after the cancel is ended here.
@@ -1414,32 +1429,14 @@ def train_api(root: pathlib.Path, database: pathlib.Path) -> Any:
 
 
 def train_gate(api: Any, root: pathlib.Path, tip: str, base: str) -> dict[str, Any]:
-    """The merge gate at `tip`, posted as `sd/local-gate` there: a train's tip, or a prefix's in `bisect_red`."""
+    """The merge gate at `tip`, posted as `sd/local-gate` there: a train's tip, or a prefix's in `bisect_red`.
+
+    The operator's stop of everything ends it (sd:16550), which `gate_red` reads as no red tree."""
+    import sd_gate_run  # noqa: PLC0415
     import sd_local_gate  # noqa: PLC0415
-    return sd_local_gate.local_gate(api, root, tip, base=base)
-
-
-def gate_red(result: dict[str, Any]) -> bool:
-    """Whether a gate's failure is the tree's own: `sd-check` ran, and what failed exited by itself.
-
-    `check_reading` calls every non-pass `failure`: a timeout (a failed
-    check with no exit code), a slot wait that ran out, a configuration
-    fault (exit 2), a check a signal ended, a report that did not parse.
-    None of those says the tree is red, so none blames a member or starts
-    a bisection (review of sd:13236). A precheck that ran and failed is
-    the tree's: `sd-check` then fails every planned check unrun, so the
-    precheck's own exit decides and those rows are not read (round 4).
-    """
-    report = result.get("report")
-    if not isinstance(report, dict) or result.get("status") != "failure" or result.get("exit_code") != 1 \
-            or sd_lib.slot_ran_out(result):
-        return False
-    checks, precheck = report.get("checks"), report.get("precheck")
-    failed = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"] \
-        if isinstance(checks, list) else []
-    if isinstance(precheck, dict) and precheck.get("status") == "fail":
-        failed = [precheck]
-    return bool(failed) and all(type(row.get("exit_code")) is int and row["exit_code"] > 0 for row in failed)
+    with probed_group(stopped_now) as (started, _):
+        return sd_local_gate.local_gate(api, root, tip, base=base,
+                                        run=functools.partial(sd_gate_run.run_child, started=started))
 
 
 def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,

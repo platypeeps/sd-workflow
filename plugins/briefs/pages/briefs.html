@@ -42,7 +42,7 @@
 
     <section id="view-list" aria-labelledby="list-h">
       <div class="sec-head">
-        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series, or the text before the comma that several series share; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Status reports live on Jobs, not here.">
+        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series, or the text before the comma that several series share; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Status reports are not briefs, so none is here.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="tally"></p>
       </div>
@@ -55,7 +55,7 @@
       <p class="empty" id="empty" hidden></p>
       <div class="pager" id="pager"></div>
       <div id="list-help"></div>
-      <p class="note">Status mail (job reports, run and review reports) is not a brief. It lives on <a href="/jobs#view=reports">Jobs &gt; Reports</a>.</p>
+      <p class="note">Status mail (job reports, run and review reports) is not a brief.<span id="status-mail"> It lives on <a href="/jobs#view=reports">Jobs &gt; Reports</a>.</span></p>
     </section>
 
   </main>

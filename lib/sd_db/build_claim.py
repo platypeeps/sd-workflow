@@ -45,6 +45,7 @@ from .build_base import (
     OPUS,
     PICKUP,
     PICKUP_GUARD,
+    QUEUED_AGAIN,
     RATE_HELD,
     RATE_LIMITED,
     REPO_CAP,
@@ -1113,17 +1114,18 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             if kept is not None and lanes[row["id"]] in hosts and lanes[row["id"]] != lane_of(connection, kept[1]):
                 _refuse(connection, row, f"its kept work is in a worktree on {kept[1] or 'the hub'}, which ran build "
                                          f"run {kept[0]}, but its lane moved; drop or Build its items again there")
-        # A bundle a usage limit queued again resumes its worktree and session (below), which stay on the host
-        # that ran it: a lane moved since would claim it where neither is, so the whole bundle blocks, saying
+        # A bundle a usage limit or the stop queued again resumes its worktree and session (below), which stay on
+        # the host that ran it: a lane moved since would claim it where neither is, so the whole bundle blocks, saying
         # where its work is (review of build/sd-1557).
         for row in queued:
             lead = _lead(row)
             last = connection.execute("SELECT id, owner, step, outcome FROM runner_run WHERE build = ? "
                                       "ORDER BY run DESC LIMIT 1", (lead,)).fetchone() if lead else None
-            if (last is not None and last["outcome"] == RATE_LIMITED and last["step"] not in LANE_STEPS
+            if (last is not None and last["outcome"] in QUEUED_AGAIN and last["step"] not in LANE_STEPS
                     and lanes[row["id"]] in hosts and lanes[row["id"]] != lane_of(connection, run_host(last["owner"]))):
                 ran_on = run_host(last["owner"]) or "the hub"
-                _refuse(connection, row, f"build run {last['id']} hit the usage limit on {ran_on}, whose worktree "
+                ended = "hit the usage limit" if last["outcome"] == RATE_LIMITED else "was stopped"
+                _refuse(connection, row, f"build run {last['id']} {ended} on {ran_on}, whose worktree "
                                          f"and session it resumes, but its lane moved; move its lane back to "
                                          f"{ran_on} and Retry it, or Build its items again here")
         # A paused repository's builds stay queued, unclaimed, until Resume (sd:11820).
@@ -1291,21 +1293,21 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                     raise _Moved
                 connection.execute("UPDATE build SET budget_minutes = ? WHERE id = ?",
                                    (budget_minutes(connection, [row["item"] for row in bundle]), lead))
-                # A bundle a usage limit queued again resumes as a loss retry does: its step, session and round
+                # A bundle a usage limit or the stop queued again resumes as a loss retry does: its step, session and round
                 # (advisory of pack sd:9907, sd:9973). Any other claim starts fresh.
                 last = connection.execute("SELECT step, session_id, review_round, outcome FROM runner_run "
                                           "WHERE build = ? ORDER BY run DESC LIMIT 1", (lead,)).fetchone()
-                limited = last is not None and last["outcome"] == RATE_LIMITED and last["step"] not in LANE_STEPS
+                resumed = last is not None and last["outcome"] in QUEUED_AGAIN and last["step"] not in LANE_STEPS
                 # A limit in a fix resumes that fix, not the review after it: a review there would charge its
                 # blockers another round (review of build/sd-1557).
                 step = (last["step"] if last["step"] == "fixing" else RESUME.get(last["step"] or "claimed",
-                        last["step"] or "claimed")) if limited else "claimed"
+                        last["step"] or "claimed")) if resumed else "claimed"
                 ident = _open_run(connection, lead, repo=repo, owner=run_owner(owner, lanes[lead]),
                                   step=step,
                                   model=_model(connection, [row["item"] for row in bundle]),
                                   work=worktree(repo, lead, root=root), stamp=stamp,
-                                  session_id=last["session_id"] if limited else None,
-                                  review_round=last["review_round"] if limited else None, builds=ids)
+                                  session_id=last["session_id"] if resumed else None,
+                                  review_round=last["review_round"] if resumed else None, builds=ids)
                 for row in bundle:
                     transition(connection, row["item"], "in_progress", who="build",
                                reason=f"build run {ident} claimed build {row['id']}")

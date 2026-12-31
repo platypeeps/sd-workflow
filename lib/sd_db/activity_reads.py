@@ -6,6 +6,9 @@ import json
 import sqlite3
 from collections.abc import Iterable
 
+#: What the detail of a run says when its review found no diff (`build_run_review`); Preview reads it.
+NO_DIFF = "the branch changes no file against its base"
+
 
 def delivery_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
     """The delivery notes `ship.note_merge` wrote on or after the day of `since`, oldest first, with the item's title.
@@ -67,13 +70,13 @@ def notify_marks(connection: sqlite3.Connection, *, since: str) -> list[tuple[st
 
 def recent_runs(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
     """Each build and teammate run still open, or released on or after the day of `since`, a row a build that was in it,
-    the lead first, in run order (sd:16445): the run's own stamps, step and outcome, and the build's `item`, `status`,
+    the lead first, in run order (sd:16445): the run's own stamps, step, outcome and detail, and the build's `item`, `status`,
     `result`, `started` and `ended`. A requeue clears those two on the build, so an earlier run's times are the run's alone.
 
     A coarse bound, as `delivery_notes`; a build that left the bundle keeps the `run_count` of its last run."""
     return connection.execute(
         "SELECT runner_run.id, runner_run.build, runner_run.repo, runner_run.start_step, runner_run.step, runner_run.outcome, "
-        "runner_run.created_at, runner_run.heartbeat_at, runner_run.released_at, member.scope, member.item, member.status, "
+        "runner_run.detail, runner_run.created_at, runner_run.heartbeat_at, runner_run.released_at, member.scope, member.item, member.status, "
         "member.result, member.started, member.ended FROM runner_run JOIN build AS member ON (member.id = runner_run.build "
         "OR member.parent = runner_run.build) AND member.run_count >= runner_run.run "
         "WHERE member.scope IN ('build', 'teammate') "
@@ -83,11 +86,13 @@ def recent_runs(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.R
 
 def item_runs(connection: sqlite3.Connection, items: Iterable[int]) -> list[sqlite3.Row]:
     """Each build and teammate run that worked on one of `items`, oldest first (sd:16350): its `build`, `repo`,
-    `branch`, `work_path`, `created_at`, `released_at` and `outcome`. A bundle's run is its lead's, so a member's build answers with that one;
+    `branch`, `work_path`, `created_at`, `released_at`, `outcome`, `step` and `detail`. A bundle's run is its lead's, so a member's build answers with that one, up to its
+    own `run_count`, as `recent_runs`: a member that landed is in no later run of its lead;
     a cancelled build answers with none, nor does a run that ended with no commit (`build_reap._empty`)."""
     return connection.execute(
         "SELECT DISTINCT runner_run.id, runner_run.build, runner_run.repo, runner_run.branch, runner_run.work_path, runner_run.created_at, "
-        "runner_run.released_at, runner_run.outcome FROM build JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "runner_run.released_at, runner_run.outcome, runner_run.step, runner_run.detail FROM build JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "AND build.run_count >= runner_run.run "
         "WHERE build.item IN (SELECT value FROM json_each(?)) AND build.scope IN ('build', 'teammate') "
         "AND build.status != 'cancelled' AND NOT (build.scope = 'build' AND runner_run.step = 'building' "
         "AND COALESCE(runner_run.outcome, '') = 'done') ORDER BY runner_run.created_at, runner_run.id", (json.dumps(sorted(items)),)).fetchall()

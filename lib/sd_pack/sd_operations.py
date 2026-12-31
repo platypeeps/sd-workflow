@@ -382,17 +382,22 @@ def pickup_reason(args: argparse.Namespace) -> str:
         raise WorkRefusal(f"{args.state} takes --reason TEXT: the row names who turned it and why (sd:12628)")
     if args.state is None and args.reason is not None:
         raise WorkRefusal("--reason goes with on, off, stop or resume")
+    if args.now and args.state != "stop":
+        raise WorkRefusal("--now goes with stop: `sd builds pickup stop --now --reason TEXT` ends what runs too")
     return reason
 
 
 def print_stop(stop: dict) -> None:
-    """The stop's line, then what still runs and how each ends (sd:16451)."""
+    """The stop's line, then what still runs and how each ends (sd:16451, sd:16550)."""
     print(f"every build stopped since {stop.get('since')} by {stop.get('by')}: {stop.get('reason') or 'no reason recorded'}")
+    if stop.get("now"):
+        print(f"  {stop['now']} ended what ran too; resume starts it again on its own branch")
     for run in stop["running"] or []:
-        print(f"  {'still runs' if run['started'] else 'waits for resume'}: {run['what']}, sd:{run['item']} in "
-              f"{run['repo']}, {run['step']} on {run['host']}; "
-              + (f"end it: {run['first'] and run['first'] + ', then '}{run['end']}" if run["end"]
-                 else "no command ends it at this step"))
+        ends = ", then ".join(filter(None, (run["first"], run["end"])))
+        print(f"  {'ends now' if run['ending'] else 'still runs' if run['started'] else 'waits for resume'}: "
+              f"{run['what']}, {'sd:%s in ' % run['item'] if run['item'] else ''}{run['repo']}, {run['step']} on "
+              f"{run['host']}; " + ("it stops at its next check, within minutes" if run["ending"] else
+                                    f"end it: {ends}" if ends else "no command ends it at this step"))
     if not stop["running"]:
         print("  nothing still runs" if stop["running"] == [] else f"  what still runs was not read: {stop['unread']}")
 
@@ -413,8 +418,9 @@ def pickup_control(args: argparse.Namespace) -> int:
     """`sd builds pickup [on|off|stop|resume]`: auto-pickup's state; with on or off, write it bound to the value read,
     as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1.
 
-    `stop` holds every new start in every repository, on every host, and lists what still runs; `resume` lifts it and
-    leaves auto-pickup and each repository's own pause as they are (sd:16451)."""
+    `stop` holds every new start in every repository, on every host, and lists what still runs, which finishes; with
+    `--now` it also ends each build, draft and lane check that runs (sd:16550). `resume` lifts it, starts what it ended
+    again, and leaves auto-pickup and each repository's own pause as they are (sd:16451)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.build as build
@@ -430,7 +436,7 @@ def pickup_control(args: argparse.Namespace) -> int:
                              by=getpass.getuser(), reason=reason, before=held["value"])
         elif args.state in ("stop", "resume"):
             build.set_paused(connection, build.EVERY, args.state == "stop", by=getpass.getuser(), reason=reason,
-                             before=build.paused_repos(connection)["value"])
+                             before=build.paused_repos(connection)["value"], now=args.now)
         state = build.pickup_state(connection)
         if args.state in ("on", "off") and args.repo is None:
             state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
@@ -1065,7 +1071,8 @@ def builds_controls(verbs: Any) -> None:
     parser.add_argument("--json", action="store_true")
     parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
                                              "Queue panel does; stop holds every new start, queued build and lane "
-                                             "entry on every machine and lists what still runs; resume lifts it")
+                                             "entry on every machine and lets what runs finish; stop --now ends "
+                                             "that too; resume lifts it")
     parser.set_defaults(handler=pickup_control)
     parser.add_argument("state", nargs="?", choices=("on", "off", "stop", "resume"))
     # `--belongs-to`, as `sd task add` names a registered checkout: no command takes `--repo` (R10-D6).
@@ -1073,6 +1080,9 @@ def builds_controls(verbs: Any) -> None:
                         help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
                              "state is left as it is")
     parser.add_argument("--reason", metavar="TEXT", help="why, required with a state; stored with who wrote it")
+    parser.add_argument("--now", action="store_true",
+                        help="with stop: end each build, draft and lane check that runs; its commits and worktree stay, "
+                             "and resume starts it again")
     parser.add_argument("--json", action="store_true")
 
 

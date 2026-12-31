@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import build, paths, repos
+from .activity_reads import NO_DIFF
 from .build_run_base import (
     CAP_ASKED,
     EVIDENCE_MAX,
@@ -178,7 +179,7 @@ class ReviewSteps:
                 self.pause(RATE_LIMIT_WAIT_SECONDS)
                 continue
             if answer is None and self.refused_empty(out):  # no diff: asking again finds none (sd:11079)
-                return self.finish("blocked", f"the branch changes no file against its base at {head[:12]}: "
+                return self.finish("blocked", f"{NO_DIFF} at {head[:12]}: "
                                               f"nothing to review; see {out}")
             unknown += 1
             answer = None
@@ -496,7 +497,7 @@ class ReviewSteps:
                 return pair
             if start in ("claimed", None):  # a row with no start step reads as fresh: fail closed
                 break
-            if earlier and outcome != build.RATE_LIMITED:
+            if earlier and outcome not in build.QUEUED_AGAIN:
                 break  # its reports may be in the archive: a run before it reviewed an older round
         return self.out("review"), self.out("prior")
 

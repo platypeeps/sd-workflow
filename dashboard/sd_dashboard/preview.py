@@ -44,6 +44,8 @@ ACTIONS = ("start", "stop", "on", "off")
 STATES = ("building", "lane", "waiting", "landed")
 #: Why a slice waits when its run ended and the lane has no entry for it: the ones the size check counts.
 UNQUEUED = "built, not in the lane"
+#: The steps before the lane that a build enters only with a commit on its branch.
+COMMITTED = ("reviewing", "fixing", "enqueuing")
 
 #: Each figure's two seeds, where a preview item gets big and where it is too big: lines not on main, days of open work
 #: with no landing, slices that wait for review, and pull requests that wait for a person in a team's repository.
@@ -121,7 +123,7 @@ def _places(connection, lib) -> dict[str, list[tuple]]:
 
 def panel(connection, item: int, now: str) -> dict | None:
     """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names that
-    Start preview cannot name either, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
+    Start preview cannot name either once no restart is pending, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
 
     `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`), `off`,
     or `none` for an item that is no preview item yet, which has no places, slices or size.
@@ -146,7 +148,7 @@ def panel(connection, item: int, now: str) -> dict | None:
     pending = not shown and (hidden if everyone else served)
     document = {"error": "", "turns": said, "restart": f"launchctl kickstart -k gui/{os.getuid()}/{runtime.LABEL}" if pending else ""}
     if not (everyone or here or places):
-        return None if controls["start"]["why"] else {**document, "state": "none", "controls": controls}
+        return None if controls["start"]["why"] and not pending else {**document, "state": "none", "controls": controls}
     slices, size = _measured(connection, lib, item, places, now)
     return {**document, "state": "everyone" if everyone else "here" if here else "off", "controls": controls,
             "places": [place for _, _, place in places], "slices": slices, "size": size}
@@ -161,7 +163,7 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
     said = list(PARTS.get(item, ()))
     for page in (*served, *hidden):
         if page.routes:  # a plugin's part (sd:16358) has none
-            said.append(f"the page {page.section} at {', '.join(page.routes)}")
+            said.append(f"the page {page.section} at {', '.join([*page.routes, *(pattern for pattern, _ in page.more)])}")
         said += [f"the route {route.path or route.pattern}" for route in (*page.api, *page.raw)]
         said += [f"the route {upload.path}" for upload in page.uploads]
         said += [f"the job {action.label}" for action in page.actions]
@@ -406,7 +408,8 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     `run`, the id of its branch's newest run; each None when not read.
 
     A merged lane entry is one that landed. Any other slice is a branch, at its newest step: its lane entry, or a run
-    that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
+    that started after that entry. A run that ended with nothing to land is none, one that ended before its review
+    included: the record does not say whether it left a commit. So is a cancelled entry.
     A side branch (`teammate.start`'s `into`) is part of the branch it merges into once an entry of the item has that
     one, queued or landed since the run ended (`teammate.unlanded`'s rule).
 
@@ -430,7 +433,8 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     for key, _, entry in sorted({row[0]: row for rows in held.values() for row in rows}.values(), key=lambda row: row[1]):
         repository, branch, status = key.split(":")[2], entry.get("branch"), str(entry.get("status"))
         slot = (repository, str(branch or key))
-        ahead.pop(slot, None)
+        if status != "cancelled":  # a cancelled retry leaves the failure it was to replace, as `reads.stale_lane_ended` does
+            ahead.pop(slot, None)
         if at := _instant(entry.get("enqueued_at")):
             queued[slot] = at
         if status == "merged":
@@ -463,7 +467,10 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             continue
         if run["released_at"] is None:
             ahead[slot] = slice_("building", run["branch"], repos.short(run["repo"]), run["created_at"])
-        elif run["outcome"] == "done":
+        elif activity_reads.NO_DIFF in (run["detail"] or ""):
+            ahead.pop(slot, None)  # nothing to land, whatever an earlier run of the branch left
+            first.pop(slot, None)
+        elif run["outcome"] == "done" or run["step"] in COMMITTED:
             bundle = carried.get((slot[0], teammate._into(connection, dict(run)) or ""))
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
             if since and ended and since >= ended:
