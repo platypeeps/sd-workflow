@@ -69,11 +69,14 @@ still running that code would wait for a lane ticket this version orders
 behind it, and each would wait for the other. A lane gate still on that code
 puts its own ticket first until it ends; nothing here can change that.
 
-A speculative gate waits behind every other waiter (sd:13046). The lane gates the next entries early, beside
-the claimed entry's prepare; their tickets came first, so prepare's own gate queued behind them and its slot
-wait ran out. A waiter whose environment sets `SD_GATE_SPECULATIVE=1` writes `speculative: true` on its ticket,
-and while a waiter without it stands behind, it takes a fresh ticket behind that one (`yield_place`): the order
-stays by ticket alone, so older code agrees on the head. One that holds a slot keeps it, marked too (sd:16560).
+A speculative gate waits behind every other waiter (sd:13046). The lane
+gates the next entries early, beside the claimed entry's prepare; their
+tickets came first, so prepare's own gate queued behind them and its slot
+wait ran out. A waiter whose environment sets `SD_GATE_SPECULATIVE=1`
+writes `speculative: true` on its ticket, and while a waiter without it
+stands behind, it takes a fresh ticket behind that one (`yield_place`). The
+order itself stays by ticket alone, so a waiter on older code, which never
+reads the mark, agrees on the head. A gate already holding a slot keeps it.
 
 A gate that runs out of budget keeps its place for the next runner (sd:14043).
 A lane gate waited 1133 s at place 1 while two builders' gates held both
@@ -825,8 +828,7 @@ class Queue:
                 for index, fd in enumerate(fds):
                     if not try_lock(fd):
                         continue
-                    if ticket.lane and markers and not mark_lane(markers[index], ticket.label, ticket.cwd, now,
-                                                                 ticket.speculative):
+                    if ticket.lane and markers and not mark_lane(markers[index], ticket.label, ticket.cwd, now):
                         fcntl.flock(fd, fcntl.LOCK_UN)
                         return None, f"the lane marker of slot {index + 1} is held"
                     state["last_admitted"] = now
@@ -851,7 +853,7 @@ def is_lane(entry: dict) -> bool:
     return entry.get("role") == "lane" or entry.get("lane") is True
 
 
-def mark_lane(fd: int, label: str, cwd: str, now: float, speculative: bool = False) -> bool:
+def mark_lane(fd: int, label: str, cwd: str, now: float) -> bool:
     """Lock a slot's `slot.N.lane` for the lane gate that took the slot, and write who it is (sd:5078).
 
     False when the lock is held: a reader's probe holds it for an instant, and
@@ -862,8 +864,7 @@ def mark_lane(fd: int, label: str, cwd: str, now: float, speculative: bool = Fal
         return False
     with contextlib.suppress(OSError):
         os.ftruncate(fd, 0)
-        os.write(fd, json.dumps({"pid": os.getpid(), "label": label, "cwd": cwd, "since": now,
-                                 **({"speculative": True} if speculative else {})}).encode())
+        os.write(fd, json.dumps({"pid": os.getpid(), "label": label, "cwd": cwd, "since": now}).encode())
     return True
 
 
@@ -915,8 +916,7 @@ def lane_gates(where: pathlib.Path, live: list[dict]) -> list[dict]:
         since = record.get("since")
         found.append({"state": "holding", "slot": int(name.split(".")[1]), "pid": record.get("pid"),
                       "label": record.get("label", ""), "cwd": record.get("cwd", ""),
-                      "since": utc_stamp(since) if isinstance(since, (int, float)) else "",
-                      **({"speculative": True} if record.get("speculative") is True else {})})
+                      "since": utc_stamp(since) if isinstance(since, (int, float)) else ""})
     found.extend({"state": "unknown", "reason": f"cannot read queue ticket {entry['seq']}"}
                  for entry in live if entry.get("unreadable"))
     for place, entry in enumerate(admission_order(live), start=1):

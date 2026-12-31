@@ -100,6 +100,7 @@ from sd_lane_train import (
     freeze_said,
     held,
     hub_fault_of,
+    landed_in_train,
     sent_train_settled,
     settle_mark,
     speculate,
@@ -432,8 +433,8 @@ def gate_stale(held: SpeculativeGate, entry: dict[str, Any], merged: bool,
     Each predicted entry must land, in the gate's order, before its
     follower is claimed. One that did not merge, merged out of that
     order, or that `rows` hold neither pending nor running, held, or
-    pending behind the follower, cannot (notes #71950, #72581). Unread
-    rows (None) prove nothing.
+    pending behind the follower, cannot (notes #71950, #72581). Nor does
+    a follower a train landed (sd:16560). Unread rows (None) prove nothing.
     """
     if merged and entry["id"] not in held.chain and entry["id"] != held.follower[0]:
         return f"sd:{entry['item']} merged outside the landing this gate predicted"
@@ -445,6 +446,8 @@ def gate_stale(held: SpeculativeGate, entry: dict[str, Any], merged: bool,
         return None
     order = [queued["id"] for queued in rows if queued.get("status") == "pending"]
     by_id = {queued["id"]: queued for queued in rows}
+    if landed_in_train(own := by_id.get(held.follower[0], {})):
+        return f"sd:{own['item']} landed in a train, so this gate has nothing left to prove"
     for wanted in held.chain[len(held.landed):]:
         queued = by_id.get(wanted)
         if queued is None:

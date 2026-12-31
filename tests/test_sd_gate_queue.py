@@ -703,6 +703,27 @@ class LoadRule(unittest.TestCase):
                     for fd in (*fds, *markers):
                         fcntl.flock(fd, fcntl.LOCK_UN)
 
+    def test_a_slot_any_gate_holds_leaves_speculation_no_last_slot(self):
+        """Lane review of sd:16560: a builder's gate or a sibling lane's holds a slot with no speculative mark."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        environ = {sd_gate_slots.DIRECTORY_VARIABLE: str(self.where), sd_gate_slots.SPECULATIVE_VARIABLE: "1"}
+        room = sd_slot_pool.speculation_hold(2, environ, lambda _head, _holding: "")
+        for lane in (False, True):
+            with self.subTest(lane=lane):
+                (other, marks), (early, early_marks) = self.slots(2), self.slots(2)
+                gate = self.queue.enter("another gate", "/", wall=self.wall, lane=lane)
+                self.assertEqual(self.queue.admit(gate, other, rule, markers=marks, wall=self.wall)[0], 0)
+                spec = self.queue.enter("speculative", "/", wall=self.wall, lane=True, speculative=True)
+                def admit(spec=spec, early=early, early_marks=early_marks):
+                    return self.queue.admit(spec, early, rule, markers=early_marks, wall=self.wall, room=room)
+                with sd_slot_pool.entry_runs(environ):
+                    taken, reason = admit()
+                    self.assertIsNone(taken, "speculation took the last slot the running entry's gate needs")
+                    self.assertIn("one slot stays free of speculation", reason)
+                self.assertEqual(admit()[0], 1)
+                for fd in (*other, *marks, *early, *early_marks):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+
     def test_an_entry_lock_that_cannot_be_opened_reserves_nothing_and_says_so(self):
         """sd:16560. The reserve is load control: no lane run fails for the want of it."""
         (self.where / sd_slot_pool.ENTRY_LOCK).mkdir()

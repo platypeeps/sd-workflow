@@ -770,11 +770,16 @@ def receipt_of(result: dict[str, Any]) -> Any:
             result.get("receipt_skipped") or result.get("receipt_error") or "none")
 
 
+def landed_in_train(row: dict[str, Any]) -> bool:
+    """Whether a train's landing recorded `row` as on main: a gate that ends later never replaces that (sd:16560)."""
+    return isinstance(row.get("train"), dict) and row["train"].get("status") == "landed"
+
+
 def mark_train(queue: Queue, fields: dict[str, dict[str, Any]], items: list[int]) -> None:
     """Write each member's `train` record from `fields`, by entry id; a write that fails stops nothing."""
     def on_members(entries: list[dict[str, Any]]) -> None:
         for row in entries:
-            if row["id"] in fields:
+            if row["id"] in fields and not landed_in_train(row):
                 row["train"] = {"items": items, "at": stamp_now(), **fields[row["id"]]}
     with contextlib.suppress(LaneError, OSError):
         update(queue, on_members)

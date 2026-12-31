@@ -32,7 +32,6 @@ from sd_gate_slots import (  # noqa: F401 - re-exported for `sd_review_slots`
     claim_slot,
     directory,
     keep_taken_slot,
-    lane_gates,
     open_slot_files,
     read_holders,
     try_lock,
@@ -93,6 +92,7 @@ def speculation_hold(slots: int, environ: Mapping[str, str],
                      room: Callable[[str, list[str]], str]) -> Callable[[str, list[str]], str]:
     """`room`, a gate's own admission check, behind the free slot's rule when `environ` marks the gate speculative.
 
+    Any gate that holds a slot counts, a builder's or a sibling lane's too: the entry needs one that is free.
     The queue asks its head alone, under its one lock, so no two speculative gates pass on one count.
     """
     if environ.get(SPECULATIVE_VARIABLE) != "1":
@@ -100,8 +100,8 @@ def speculation_hold(slots: int, environ: Mapping[str, str],
     where = directory(environ)
 
     def spare_slot_room(head: str, holding: list[str]) -> str:
-        speculating = sum(gate.get("speculative") is True for gate in lane_gates(where, []))
-        if speculating + 1 >= slots and entry_running(where):
+        held = sum(holder["slot"] <= slots for holder in read_holders(where))  # a lowered cap leaves higher ones
+        if held + 1 >= slots and entry_running(where):
             return "one slot stays free of speculation while a lane's entry runs"
         return room(head, holding)
     return spare_slot_room
