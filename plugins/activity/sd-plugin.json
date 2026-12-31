@@ -1,6 +1,6 @@
 {
   "prefix": "activity",
-  "interface": 1,
+  "interface": 2,
   "name": "Activity",
   "description": "What happened: the merges, runs, reviews and commands of the last 24 hours, the runs of each day, and what landed each day of the last year.",
   "dashboard": {"pages": "pages"}

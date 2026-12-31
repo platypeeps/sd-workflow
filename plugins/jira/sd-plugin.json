@@ -1,6 +1,6 @@
 {
   "prefix": "jira",
-  "interface": 1,
+  "interface": 2,
   "name": "Jira",
   "description": "Your Jira tickets on Tickets and Today, their nightly sync, and File Jira issue on a task.",
   "dashboard": {"pages": "pages"}
