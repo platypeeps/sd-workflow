@@ -1256,13 +1256,12 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     """`{rows, error}` for the day dial's builder band (sd:16445): each builder run that ended in the last 25 hours, the
     longest day a zone has; the page keeps its own day's. A run still building is in `builders`.
 
-    A row is a run (`activity_reads.recent_runs`), not a build: a requeued build ran more than once. A bundle's run is
-    one row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id.
-    The build rows hold how the newest run ended; one that skipped its lead ended as the builds it delivered
-    did. An earlier run has only its own outcome, and one the lane failed ended at its builder's last beat. `kind` is
-    `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered, before the next run, an item the run
-    delivered, never one it skipped, which may land from a build of its own, and before a later build of that item
-    started (`_others`): that merge is the later build's. Else `ended`, as a run waiting in the lane is. A read that failed is `error`, never no run.
+    A row is a run (`activity_reads.recent_runs`), not a build: a requeued build ran more than once. A bundle's run is one
+    row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id. The build rows
+    hold how the newest run ended, by the builds it delivered when it skipped its lead. An earlier run has only its own
+    outcome, as has one a later Drop or close cancelled: the run's own cancel writes its `detail` on the build (sd:16469).
+    One the lane failed ended at its builder's last beat. `kind` is `failed`, `blocked` or `cancelled`, else `landed` when a
+    merge before the next run and a later build of the item (`_others`) delivered an item the run delivered, else `ended`.
     """
     from sd_db import activity_reads, build, build_lane, teammate
 
@@ -1286,8 +1285,9 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
             for run, members in reversed(runs):
                 lead, before = members[0], following
                 started = following = _stamp(lead, "created_at")
-                if before is None and lead["started"] and lead["ended"] and started >= _stamp(lead, "started"):
-                    own = next((member for member in members if member["status"] == "done"), lead)
+                own = next((member for member in members if member["status"] == "done"), lead)
+                if (before is None and lead["started"] and lead["ended"] and started >= _stamp(lead, "started")
+                        and (own["status"] != "cancelled" or own["result"] == lead["detail"])):
                     ended, kind = _stamp(own, "ended"), own["status"]
                     members = landing = [member for member in members if member["status"] == kind]
                 elif lead["released_at"]:

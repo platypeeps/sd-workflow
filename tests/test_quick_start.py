@@ -29,6 +29,9 @@ from unittest import mock
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "dashboard"))
+from sd_dashboard.sample_remote import CODEX  # noqa: E402 - the sample's stand-in reviewer
+
 README = ROOT / "README.md"
 CLONE = re.compile(r"^git clone https://github\.com/platypeeps/sd-workflow (\S+)$", re.M)
 
@@ -44,25 +47,6 @@ def quick_start() -> str:
 def commands(section: str) -> list[str]:
     """The section's `bash` blocks, in page order: the review, then the tasks and checks."""
     return re.findall(r"```bash\n(.*?)```", section, re.S)
-
-
-#: Codex as `sd-review` runs it: a version, the skill probe's render, and one finding about the change on stdin.
-CODEX = '''#!{python}
-import json, pathlib, sys
-argv = sys.argv[1:]
-if argv[:1] == ["exec"]:
-    sys.stdin.read()
-    subject = pathlib.Path(argv[argv.index("-C") + 1], "sum.py").read_text()  # Codex reads the checkout itself
-    said = "the total is wrong" if "total = 1" in subject else "the change did not arrive"
-    pathlib.Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps({{"findings": [
-        {{"path": "sum.py", "line": 1, "severity": "high", "summary": said, "family": "correctness",
-          "evidence": "python3 -i sum.py leaves total at 1, sum.py:1", "instances": ["sum.py:1"], "base": "lacks"}}],
-        "verdicts": []}}))
-elif argv[:2] == ["debug", "prompt-input"]:
-    print(json.dumps([{{"type": "message", "role": "developer", "content": [{{"type": "input_text", "text": "none"}}]}}]))
-else:
-    print("codex-cli 0.0.0")
-'''
 
 
 def fresh_project(scratch: str) -> tuple[Path, Path, dict[str, str]]:
