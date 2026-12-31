@@ -24,6 +24,7 @@ The page is the built-in plugin `plugins/metrics` (sd:16362); it holds no data. 
   authored or asked to review by name (sd:8084). All time, whatever the range.
 - `reviews`: per item, its review rounds (blocking and clean, build and lane) and their tokens and API-equivalent USD,
   summed over all its runs (`reads.review_costs`, sd:10401), the `REVIEWS_MAX` costliest first. All time.
+- `rounds`: per managed repository, the fix rounds of its newest reviewed builds (`waste_reads.repo_fix_rounds`, sd:16535).
 - `fixes`: per repository, of the items first landed in the last `FIX_RATE_DAYS`, the share a follow-up fix cited
   within `FIX_DAYS` (`fix_rate`, sd:11191), and the same per week of landing.
 - `asks`: per local day over the last `ATTENTION_DAYS`, the questions filed, the median time to the decision that
@@ -76,6 +77,7 @@ from datetime import datetime, timedelta, timezone
 from sd_db import build, lane_rows, provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
+from sd_db.waste_reads import repo_fix_rounds
 
 from . import pack_module, plugin_budget, waste_screen
 from .queue_screen import READ_FAILURES
@@ -1476,6 +1478,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "lanes": _guard(lambda: _lanes(connection, now)),
         "prs": _guard(lambda: _prs(connection, now)),
         "reviews": _guard(lambda: _reviews(connection)),
+        "rounds": _guard(lambda: {"error": "", **repo_fix_rounds(connection)}),
         "fixes": _guard(lambda: fix_rate(connection, now=now)),
         "asks": _guard(lambda: operator_attention(connection, now=now)),
         "costs": _guard(lambda: delivery_costs(connection, now=now, passes=passes)),

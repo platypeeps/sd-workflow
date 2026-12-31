@@ -56,6 +56,15 @@ It reads 7 days whatever the range. A lane with no entry folds into one line;
 a read that failed is its own unknown row. A median wait past an hour is
 caution: the lane run files the parallel-lanes question then.
 
+Fix rounds per repository (sd:16535, `waste_reads.repo_fix_rounds`) is a
+closed table in Review quality: of each managed repository's newest 10
+builds that reached review, how many needed a fix round, and the mean. A
+bundle is one build; a repository with under 5 is only counted. On the
+recorded builds a mean of 3 or more went with 1.4 more fix rounds in the
+next build than other builds of that week had. The length of the instruction
+file, a `check` target, the lane's gate time and the age of its last gate run
+showed no such rise, so the page does not list them.
+
 Review quality (sd:11190) leads with one line per
 metric, each table in a closed details block. Review rounds counts each
 item's build and lane rounds and their cost. Reviewer accuracy takes each
@@ -151,4 +160,4 @@ at every width.
 
 ## In Help (210)
 
-- Metrics, at `/metrics`, built in, off on a new install, and turned on or off in Settings, under Plugins: what the work costs and how fast it is. Settled counts the contributions GitHub merged or closed, per day and per repository. The other four are groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds whose own branch did not land and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars. Spend and budget ends with Plugins this month: each plugin's model runs, dollars and budget. Set the budgets in Settings, Dashboard, one `mail 10` line per plugin (`dashboard.plugin_budgets`); a plugin at or over its budget starts no further model run until the next month, in UTC. A run that names no plugin is neither counted nor stopped. The budgets stop runs with Metrics off too. Its Areas line shows each area's spend per shipped item.
+- Metrics, at `/metrics`, built in, off on a new install, and turned on or off in Settings, under Plugins: what the work costs and how fast it is. Settled counts the contributions GitHub merged or closed, per day and per repository. The other four are groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality shows how many of each repository's newest 10 builds needed a fix round: read it before you queue unattended work there. It adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds whose own branch did not land and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars. Spend and budget ends with Plugins this month: each plugin's model runs, dollars and budget. Set the budgets in Settings, Dashboard, one `mail 10` line per plugin (`dashboard.plugin_budgets`); a plugin at or over its budget starts no further model run until the next month, in UTC. A run that names no plugin is neither counted nor stopped. The budgets stop runs with Metrics off too. Its Areas line shows each area's spend per shipped item.

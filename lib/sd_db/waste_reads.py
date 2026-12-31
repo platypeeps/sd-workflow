@@ -1,4 +1,4 @@
-"""The reads Metrics' waste part makes of the build tables (sd:12594).
+"""The reads Metrics' waste part (sd:12594) and its fix rounds per repository (sd:16535) make of the build tables.
 
 The dashboard issues no SQL of its own (criterion 12); `reads` is at its line ceiling (sd:13625), so the queries
 live here. Each returns rows unfiltered by time: the dashboard parses each stamp and keeps the window, since text
@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import PurePosixPath
+from typing import Any
 
-from . import build
+from . import build, reads
 from .build_base import LANE_STEPS
 from .build_lane import DELIVERED
 from .runner import ALONE
 
-__all__ = ["bundle_items", "cancelled_build_runs", "cancelled_item_runs"]
+__all__ = ["bundle_items", "cancelled_build_runs", "cancelled_item_runs", "repo_fix_rounds"]
 
 
 def bundle_items(connection: sqlite3.Connection, builds: list[int]) -> dict[int, list[tuple[int, str | None, bool]]]:
@@ -78,3 +80,30 @@ def cancelled_item_runs(connection: sqlite3.Connection) -> list[tuple[int, str, 
         "AND skip.run < runner_run.run AND substr(COALESCE(build.result, ''), 1, length(? || skip.id || ':')) "
         "= ? || skip.id || ':'))",
         (build.SCOPE, build.SCOPE, len(ALONE), ALONE, build.SKIPPED_ALONE, build.SKIPPED_ALONE))]
+
+
+def repo_fix_rounds(connection: sqlite3.Connection) -> dict[str, Any]:
+    """Per managed repository, of its `last` newest builds that reached review: how many needed a fix round (`fixed`)
+    and the `mean` rounds of one, most first (sd:16535). A bundle is one build. A repository with fewer than `least`
+    is only counted, in `few`: the recorded builds were measured from the fifth on.
+
+    This is the one fact kept of those measured on 2,016 recorded builds, each against the other builds of its week. A
+    mean of 3 or more went with 1.4 more fix rounds in the next build. The instruction file's length, a `check`
+    target, the lane's gate time and the age of its last gate run showed no such rise."""
+    last, least = 10, 5
+    builds: dict[str, dict[int, int]] = {}
+    prev: sqlite3.Row | None = None
+    for run in connection.execute(
+            "SELECT runner_run.build, runner_run.repo, review_round, session_id, step FROM runner_run "
+            "JOIN build ON build.id = runner_run.build JOIN repo ON repo.path = runner_run.repo "
+            "WHERE build.scope = ? AND repo.managed = 1 ORDER BY runner_run.build, runner_run.run", (build.SCOPE,)):
+        blocking, clean = reads._run_rounds(run, prev)
+        prev = run
+        if blocking or clean:
+            held = builds.setdefault(run["repo"], {})
+            held[run["build"]] = held.get(run["build"], 0) + blocking
+    newest = {repo: list(held.values())[-last:] for repo, held in builds.items() if len(held) >= least}
+    rows = [{"repo": PurePosixPath(repo).name, "builds": len(rounds), "fixed": sum(n > 0 for n in rounds),
+             "mean": sum(rounds) / len(rounds)} for repo, rounds in newest.items()]
+    return {"last": last, "least": least, "few": len(builds) - len(newest),
+            "repos": sorted(rows, key=lambda row: (-row["mean"], row["repo"]))}

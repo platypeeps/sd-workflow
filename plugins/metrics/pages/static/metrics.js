@@ -371,6 +371,14 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     // The totals are the server's, over every item: the table lists the REVIEWS_MAX costliest only.
     $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${money(R.usd)}.`;
   }
+  // Fix rounds per repository (sd:16535), closed under Review rounds; the server sends the most rounds first.
+  function repoRounds() {
+    const F = DOC?.rounds, bad = !F || F.error;
+    put($('rounds-body'), bad ? html`<tr><td colspan="4">${unknownBlock(F ? F.error : 'the Metrics document did not arrive')}</td></tr>`
+      : F.repos.length ? html`${F.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.builds)}</td><td class="num">${String(r.fixed)}</td><td class="num">${r.mean.toFixed(1)}</td></tr>`)}`
+      : html`<tr><td colspan="4" class="why">No managed repository has ${String(F.least)} reviewed builds yet.</td></tr>`);
+    $('rounds-note').textContent = bad ? '' : `The newest ${F.last} reviewed builds of each managed repository.${F.few ? ` ${plural(F.few, 'repository', 'repositories')} with under ${F.least} ${F.few === 1 ? 'is' : 'are'} not listed.` : ''}`;
+  }
   const pct = share => `${Math.round(100 * share)}%`;
   // Fixed after merge (sd:11191): one headline line; per repo, then per week of landing, closed under it.
   function fixes() {
@@ -549,6 +557,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     laneTimes();
     prWaits();
     reviews();
+    repoRounds();
     shares();
     fixes();
     costs();
@@ -653,7 +662,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'plugins', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'waste'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'plugins', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'rounds', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'waste'].map(k => [k, doc[k]]),
         ...(doc.usage.models ? [['models', doc.usage.models]] : []),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);
