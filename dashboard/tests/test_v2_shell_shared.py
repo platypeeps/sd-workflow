@@ -2970,8 +2970,7 @@ class TheSelect(unittest.TestCase):
             self.assertEqual(re.search(r"\.fld:not\(select\) \{ min-height: ([^;]+);", css).group(1), field, name)
         # A filter bar sizes no select of its own (Reports' .filters select was row-touch tall); a coarse pointer's
         # row-touch comes from the shared rule.
-        reports = (STATIC / "reports.css").read_text(encoding="utf-8")
-        self.assertNotRegex(reports, r"(?m)^\.filters select \{[^}]*min-height")
+        self.assertNotRegex(PAGE_CSS["reports.css"], r"(?m)^\.filters select \{[^}]*min-height")
 
     FILTERS = ".fsel, .filters select, .tgrid select, .toolbar select"
     EVERY = 'select:not(.tile-f, [multiple], [size]:not([size="1"]))'

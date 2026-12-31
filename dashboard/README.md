@@ -16,7 +16,8 @@ there. The classic screens and the old addresses (`/backlog`, `/queue`,
 command pack's provisioned Python interpreter and the pack checkout's `lib/sd_db`;
 it refuses any other copy of `sd_db` or a mismatched database schema.
 `./dashboard.sh serve` starts it on loopback;
-`./dashboard.sh serve --sample` serves sample rows from a temporary folder (sd:15849);
+`./dashboard.sh serve --sample` serves sample rows from a temporary folder (sd:15849),
+and its strip walks one change from task to merge (sd:16458);
 `./dashboard.sh test` runs its tests. Capture an ordinary task, edit its title,
 details, priority and due date, change its status, and add or resolve notes.
 The CLI and the page call the same `sd_db.workflow` functions. Saving uses a
