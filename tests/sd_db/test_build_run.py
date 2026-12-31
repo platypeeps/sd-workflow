@@ -4210,7 +4210,8 @@ class Supervise(Case):
                                               root=self.root / "worktrees"))
                 answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
                 resolve_note(self.db, asked)
-                add_note(self.db, self.items[0], "decision", after.format(answer=answer))
+                after = after.format(answer=answer)
+                add_note(self.db, self.items[0], "decision", after)
                 build.queue(self.db, self.items[:1], who="operator")
                 prompt = self.next_brief()
                 self.assertEqual((f"Ruling on note #{asked}: A (question: Which?)" in prompt, after in prompt),

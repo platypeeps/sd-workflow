@@ -14044,8 +14044,10 @@ class ShipProcess(Lane):
     def test_a_stop_that_does_not_read_ends_no_check(self) -> None:
         """sd:16550: an unanswered hub is not a stop; and a plain stop is none either."""
         import sd_db.build
-        with mock.patch.object(sd_db.build, "stop_said", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.dict(os.environ, self.environ), \
+                mock.patch.object(sd_db.build, "stop_said", side_effect=sqlite3.OperationalError("database is locked")) as said:
             self.assertIsNone(sd_lane.stopped_now())
+        said.assert_called_once()
 
     def test_a_hub_that_answers_lets_the_prepare_run(self) -> None:
         with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.05), \
