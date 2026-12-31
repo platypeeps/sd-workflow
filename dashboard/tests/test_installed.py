@@ -20,12 +20,15 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
 import venv
 import zipfile
 from pathlib import Path
+
+from sd_dashboard import help_screen
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 # The lib/ of the pack checkout this folder sits in holds sd_db (sd:2997, sd:5987), as for dashboard.sh.
@@ -60,6 +63,8 @@ print(json.dumps({
 
 
 class TheInstalledCopy(unittest.TestCase):
+    python: Path
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -110,6 +115,32 @@ class TheInstalledCopy(unittest.TestCase):
         for name in ("static/icon.svg", "v2/static/shell.css"):
             self.assertTrue((installed / name).is_file(), name)
 
+    def test_help_ships_whole(self):
+        """sd:16538: two of Help's lists sit outside the package, and a wheel without them served a Help with no pages."""
+        completed = subprocess.run(
+            [str(self.python), "-c", "import json\nfrom sd_dashboard import help_screen\nprint(json.dumps(help_screen.text()))"],
+            capture_output=True, text=True, env=clean_environment(), cwd=NEUTRAL,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout), help_screen.text())
+
+    def test_a_wheel_built_from_the_source_distribution_has_the_help_lists(self):
+        backend, root = self._backend_on_a_copy("sd_dashboard_build_lists")
+        name = backend.build_sdist(root.parent)
+        with tarfile.open(root.parent / name) as archive:
+            archive.extractall(root.parent / "unpacked", filter="data")
+        backend = self._backend(root.parent / "unpacked" / name.removesuffix(".tar.gz"), "sd_dashboard_build_unpacked")
+        with zipfile.ZipFile(root.parent / backend.build_wheel(root.parent)) as wheel:
+            shipped = {entry for entry in wheel.namelist() if entry.startswith("sd_dashboard/v2/help/")}
+        self.assertEqual(shipped, {f"sd_dashboard/v2/help/{kind}/{page.name}" for kind, folder in
+                                   (("pages", help_screen.PAGES), ("parts", help_screen.PARTS)) for page in folder.glob("*.md")})
+
+    def test_a_build_that_misses_a_help_list_fails(self):
+        backend, root = self._backend_on_a_copy("sd_dashboard_build_missing")
+        shutil.rmtree(root.parent / "docs" / "_parts")
+        with self.assertRaisesRegex(FileNotFoundError, "Help's parts"):
+            backend.build_wheel(root.parent)
+
     def test_the_declared_dependency_is_in_the_built_metadata(self):
         """A wheel that forgets `Requires-Dist` installs into an environment
         with no `sd_db` and fails at import, not at install."""
@@ -128,11 +159,7 @@ class TheInstalledCopy(unittest.TestCase):
     def test_the_declared_metadata_and_the_built_metadata_agree(self):
         """Two files carry the version; a wheel built from a stale one lies."""
         declared = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        spec = importlib.util.spec_from_file_location(
-            "sd_dashboard_build", PACKAGE_ROOT / "_build.py"
-        )
-        backend = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(backend)
+        backend = self._backend(PACKAGE_ROOT, "sd_dashboard_build")
         self.assertEqual(declared["project"]["version"], backend.VERSION)
         self.assertEqual(declared["project"]["name"], backend.DISTRIBUTION)
         self.assertEqual(declared["project"]["requires-python"], backend.REQUIRES_PYTHON)
@@ -165,6 +192,7 @@ class TheInstalledCopy(unittest.TestCase):
                 self.assertEqual(stamps, {(1980, 1, 1, 0, 0, 0)},
                                  f"{index}: a wheel entry carries the build time")
         self.assertEqual(len(hashes), 1, "two builds of the same source differ")
+
     def _backend_on_a_copy(self, module):
         """The backend builds from wherever its own file sits, so a copy of the
         package is a build root this test may mangle the timestamps of without
@@ -173,10 +201,14 @@ class TheInstalledCopy(unittest.TestCase):
         self.addCleanup(shutil.rmtree, copy, True)
         root = copy / PACKAGE_ROOT.name
         shutil.copytree(PACKAGE_ROOT, root, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(help_screen.PARTS, copy / "docs" / "_parts")
+        return self._backend(root, module), root
+
+    def _backend(self, root, module):
         spec = importlib.util.spec_from_file_location(module, root / "_build.py")
         backend = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(backend)
-        return backend, root
+        return backend
 
     def test_the_source_distribution_is_reproducible_too(self):
         """`build_sdist` used to stamp the build time into the gzip header and

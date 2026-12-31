@@ -787,6 +787,13 @@ class ThePerPageFiles(ScreenCase):
         self.assertIn(" Alpha has no page. Beta has no page. In Settings, ", after)
         self.assertEqual(len(after.splitlines()), len(before.splitlines()) + 2)
 
+    def test_a_list_with_no_file_is_a_named_problem_not_a_shorter_help(self):
+        for name in ("PAGES", "PARTS"):
+            with self.subTest(name=name), patch.object(help_screen, name, Path(self.tmp.name) / "gone"), patch.dict(help_screen.LIVE, STUBS):
+                problems = help_screen.document(self.connection, now=NOW)["problems"]
+                self.assertEqual([one for one in problems if "gone" in one],
+                                 [f"help.md did not read: {Path(self.tmp.name) / 'gone'} has no entry for Help"])
+
     def test_each_help_heading_on_a_page_document_gives_an_entry(self):
         for page in sorted(help_screen.PAGES.glob("*.md")):
             body = page.read_text(encoding="utf-8")

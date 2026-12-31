@@ -36,9 +36,10 @@ __all__ = ["DOCS_SITE", "HELP", "LIVE", "SKILL", "document", "phrases", "section
 ROOT = pack_library().parent
 SKILL = ROOT / "skills" / "sd-next" / "SKILL.md"
 HELP = Path(__file__).resolve().parent / "v2" / "help.md"
-#: One file per page, and one per built-in plugin: what each says in Help.
-PAGES = Path(__file__).resolve().parents[1] / "docs" / "pages"
-PARTS = ROOT / "docs" / "_parts"
+#: One file per page, and one per built-in plugin: what each says in Help. A wheel carries both in `v2/help/`.
+SHIPPED = HELP.parent / "help"
+PAGES = SHIPPED / "pages" if SHIPPED.is_dir() else HELP.parents[2] / "docs" / "pages"
+PARTS = SHIPPED / "parts" if SHIPPED.is_dir() else ROOT / "docs" / "_parts"
 ENTRY = re.compile(r"^## In Help \((\d+)\)\n\n(.*?)\n*(?=^## |\Z)", re.S | re.M)
 PART = re.compile(r"---\ntitle: (.+)\nbuiltin: .+\norder: (\d+)\n(?:.*\n)*?---\n(.*)", re.S)
 #: A link in help.md opens a dashboard view: a path on this server, nothing else.
@@ -226,9 +227,12 @@ def text() -> str:
                      for place, entry in ENTRY.findall(page.read_text(encoding="utf-8")))
     parts = sorted((int(found[2]), page.name, found[1], found[3].strip()) for page in PARTS.glob("*.md")
                    if (found := PART.fullmatch(page.read_text(encoding="utf-8"))))
+    for folder, listing in ((PAGES, entries), (PARTS, parts)):
+        if not listing:
+            raise ValueError(f"{folder} has no entry for Help")
     names = [title for _, _, title, _ in parts]
     listed = " ".join([f"{', '.join(names[:-1])} and {names[-1]} are the {len(names)} so far.",
-                       *(says for *_, says in parts if says)]) if parts else ""
+                       *(says for *_, says in parts if says)])
     return (HELP.read_text(encoding="utf-8").replace("{pages}", "\n".join(entry for *_, entry in entries))
             .replace("{parts}", listed))
 
