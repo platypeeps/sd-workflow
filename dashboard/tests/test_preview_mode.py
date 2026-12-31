@@ -306,11 +306,12 @@ document.createElement = () => ({{}});
 
 
 class PreviewCase(ScreenCase):
-    """A preview item in two repositories, its lane entries and its runs, with sd:15925's switch on."""
+    """A preview item in two repositories, its lane entries and its runs, with no switch set."""
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp.name, "SD_PREVIEW": "15925"}))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp.name}))
+        os.environ.pop("SD_PREVIEW", None)
         self.checkout, self.other = "/repos/example", "/repos/second"
         for path, name in ((self.checkout, "example"), (self.other, "second")):
             upsert_repo(self.connection, path, remote=f"git@github.com:Example/{name}.git")
@@ -358,9 +359,9 @@ class PreviewCase(ScreenCase):
 
 
 class ThePanel(PreviewCase):
-    """An item page's Preview panel (sd:16350): what `/api/tasks/<id>` says of a preview item, and only behind sd:15925's switch."""
+    """An item page's Preview panel (sd:16350): what `/api/tasks/<id>` says of a preview item, whatever the switch names."""
 
-    def test_off_says_nothing_and_on_names_the_state_the_address_and_no_slice(self):
+    def test_a_declared_item_shows_its_state_and_address_with_no_switch(self):
         self.served()
         found = self.panel()
         self.assertEqual(found.pop("size")["state"], "fine")
@@ -368,12 +369,21 @@ class ThePanel(PreviewCase):
         self.assertEqual(found, {"error": "", "state": "off", "slices": [], "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today", "error": ""}]})
         self.assertIsNone(self.panel(self.plain), "no declaration and no switch names it")
-        for named in ("", "16000", str(self.train)):
+        for named, state in (("", "off"), ("16000", "off"), (str(self.train), "here")):
             with self.subTest(named=named), mock.patch.dict(os.environ, {"SD_PREVIEW": named}):
-                self.assertIsNone(self.panel())
+                self.assertEqual((self.panel() or {}).get("state"), state)
+
+    def test_an_id_no_code_reads_changes_nothing(self):
+        """The row may still name 15925, whose own switch is gone (sd:16353)."""
+        self.served()
+        before = self.panel()
+        self.assertIsNotNone(before)
+        self.switch("15925")
+        self.assertEqual(self.panel(), before)
+        self.assertEqual(preview._turns(15925), ([], False, False))
 
     def test_the_state_is_the_items_own_switch(self):
-        with mock.patch.dict(os.environ, {"SD_PREVIEW": f"15925,{self.train}"}):
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": f"16000,{self.train}"}):
             self.assertEqual(self.panel()["state"], "here")
             self.switch(f"9{self.train},{self.train}")
             self.assertEqual(self.panel()["state"], "everyone")
@@ -396,8 +406,7 @@ class ThePanel(PreviewCase):
         store = Path(self.tmp.name) / ".local/share/sd/sd.db"
         store.parent.mkdir(parents=True)
         store.write_bytes(b"this is no database" * 100)
-        with mock.patch.dict(os.environ, {"SD_PREVIEW": ""}):
-            self.assertIn("the workflow database did not open", self.panel()["error"])
+        self.assertIn("the workflow database did not open", self.panel()["error"])
 
     def test_each_repository_says_its_address_none_or_why_it_does_not_read(self):
         self.declare(self.checkout, {"kind": "none", "trains": {str(self.train): self.train}})
@@ -531,12 +540,11 @@ class ThePanel(PreviewCase):
 
 
 class TheControls(PreviewCase):
-    """Start, Stop, Turn on for everyone and Turn off (sd:16352), on a live server: `sd.preview` names 15925, no variable."""
+    """Start, Stop, Turn on for everyone and Turn off (sd:16352), on a live server: `sd.preview` names another item, no variable."""
 
     def setUp(self):
         super().setUp()
-        os.environ["SD_PREVIEW"] = ""
-        self.switch("15925")
+        self.switch("16000")
         self.train = self.item("A large change", repo=self.checkout)
         self.policy(self.checkout, "managed")
         self.addCleanup(pages.OFF.clear)
@@ -584,10 +592,10 @@ class TheControls(PreviewCase):
         self.assertNotIn("size", found)
         self.press("start")
         named = {**base, "trains": {"7": 8, str(self.train): self.train}}
-        self.assertEqual(self.held(), ("15925", named))
+        self.assertEqual(self.held(), ("16000", named))
         self.assertEqual((self.panel()["state"], self.offered()), ("off", ["on", "stop"]))
         self.press("stop")
-        self.assertEqual(self.held(), ("15925", base))
+        self.assertEqual(self.held(), ("16000", base))
 
     def test_a_refused_declaration_writes_nothing(self):
         self.declare(self.checkout, {"kind": "served", "start": [], "address": "http://127.0.0.1:8768/", "trains": {str(self.train): 1}})
@@ -610,7 +618,7 @@ class TheControls(PreviewCase):
         self.assertEqual(self.press("on")[0], 409)
         self.press("stop")
         self.assertEqual(self.press("stop")[0], 409)
-        self.assertEqual(self.held()[0], f"15925,{self.train}")
+        self.assertEqual(self.held()[0], f"16000,{self.train}")
 
     def test_a_closed_item_starts_no_preview(self):
         self.declare(self.checkout, {"kind": "none"})
@@ -621,19 +629,18 @@ class TheControls(PreviewCase):
 
     def test_turn_on_adds_the_id_and_turn_off_removes_the_id_and_keeps_the_others(self):
         self.served()
-        self.switch(f"15925,9{self.train},7")
+        self.switch(f"16000,9{self.train},7")
         self.press("on")
-        self.assertEqual(self.held()[0], f"15925,9{self.train},7,{self.train}")
+        self.assertEqual(self.held()[0], f"16000,9{self.train},7,{self.train}")
         self.assertEqual((self.panel()["state"], self.offered()), ("everyone", ["off", "stop"]))
         self.press("off")
-        self.assertEqual(self.held()[0], f"15925,9{self.train},7")
+        self.assertEqual(self.held()[0], f"16000,9{self.train},7")
 
     def test_turning_the_last_id_off_unsets_the_row(self):
         self.switch(str(self.train))
-        with mock.patch.object(preview, "TRAIN", self.train):
-            self.press("off")
-            self.assertIsNone(self.held()[0])
-            self.assertIsNone(self.panel())
+        self.press("off")
+        self.assertIsNone(self.held()[0])
+        self.assertIsNone(self.panel())
 
     def test_only_a_managed_repository_offers_turn_on_for_everyone(self):
         self.served()
@@ -647,7 +654,7 @@ class TheControls(PreviewCase):
                 self.policy(path, mode)
                 self.assertNotIn("on", self.offered())
                 status, answer = self.press("on")
-                self.assertEqual((status, self.held()[0]), (409, "15925"))
+                self.assertEqual((status, self.held()[0]), (409, "16000"))
                 self.assertIn(f"{Path(path).name} is not managed", answer["error"])
         self.declare(self.checkout, {"kind": "none"})
         self.policy(self.checkout, "org")
@@ -660,18 +667,19 @@ class TheControls(PreviewCase):
         real = lib.set_fleet_setting
 
         def late(*given, **shown):
-            self.switch("15925,77")
+            self.switch("16000,77")
             return real(*given, **shown)
 
         with mock.patch.object(lib, "set_fleet_setting", late):
             status, answer = self.press("on")
-        self.assertEqual((status, answer["reload"], self.held()[0]), (409, True, "15925,77"))
+        self.assertEqual((status, answer["reload"], self.held()[0]), (409, True, "16000,77"))
 
-    def test_with_the_switch_off_the_address_answers_as_if_it_were_absent(self):
-        self.served()
+    def test_with_no_row_each_control_still_answers(self):
+        self.declare(self.checkout, {"kind": "none"})
         self.switch(None)
-        for action in ("start", "stop", "on", "off"):
-            self.assertEqual(self.press(action), (404, {"error": "No such action."}))
+        for action, row in (("start", None), ("on", str(self.train)), ("off", None), ("stop", None)):
+            with self.subTest(action=action):
+                self.assertEqual((self.press(action), self.held()[0]), ({"item": self.train, "action": action}, row))
 
     def test_a_switch_that_does_not_read_writes_nothing(self):
         self.served()
@@ -691,18 +699,18 @@ class TheControls(PreviewCase):
     def test_no_control_gives_a_line_with_a_value_to_copy(self):
         """`sd db repo declare` and `sd config set` replace the whole row: a line copied from the panel would write an old
         declaration, or drop an id another turned on since the panel loaded."""
-        for environ, held in (("", "15925,7"), ("", f"15925,7,{self.train}"), ("15925", "15925,7"), ("15925", f"15925,7,{self.train}")):
+        for environ, held in (("", "16000,7"), ("", f"16000,7,{self.train}"), ("16000", "16000,7"), ("16000", f"16000,7,{self.train}")):
             for trains in ({}, {str(self.train): self.train}):
                 with self.subTest(environ=environ, held=held, trains=trains), mock.patch.dict(os.environ, {"SD_PREVIEW": environ}):
                     self.switch(held)
                     self.declare(self.checkout, {"kind": "served", "start": ["old-serve"], "address": "http://127.0.0.1:8768/", "trains": trains})
                     said = json.dumps((self.panel() or {"controls": {}})["controls"])
-                    for part in ("old-serve", "sd config", "15925"):
+                    for part in ("old-serve", "sd config", "16000"):
                         self.assertNotIn(part, said)
 
     def test_a_preview_server_offers_none_and_names_the_live_dashboard(self):
         self.served()
-        with mock.patch.dict(os.environ, {"SD_PREVIEW": "15925"}):
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": "16000"}):
             self.assertEqual(self.offered(), [])
             self.assertEqual(self.panel()["controls"]["on"]["why"], "this server is a preview; press it on the live dashboard")
 
@@ -746,9 +754,6 @@ class TheControls(PreviewCase):
             self.assertEqual(preview._turns(self.train), (["the route /api/trial/save"], False, True))
         with mock.patch.object(pages, "PARTS", (part,)):
             self.assertEqual(preview._turns(self.train), (["the route /api/trial/save"], True, False))
-
-    def test_the_items_own_parts_are_named(self):
-        self.assertTrue(preview._turns(preview.TRAIN)[0])
 
 
 class TheSize(PreviewCase):
@@ -1068,7 +1073,7 @@ class TheSize(PreviewCase):
         self.entry("b", "merged", item=self.train, branch="two", started_at="2026-01-03T00:00:00Z", finished_at="2026-01-03T00:14:00Z")
         self.assertEqual((self.size()["gate_seconds"], self.size()["state"]), (840, "fine"))
 
-    def test_today_draws_the_row_only_with_the_switch_on_and_only_when_not_fine(self):
+    def test_today_draws_the_row_with_no_switch_and_only_when_not_fine(self):
         self.waits(2)
         self.assertEqual(self.rows(), [])
         self.waits(3, 2)
@@ -1078,9 +1083,6 @@ class TheSize(PreviewCase):
         self.assertEqual((row["what"], row["detail"]),
                          (f"Preview #{self.train} is getting big: A large change", f"3 slices wait for review. {self.LAND}"))
         self.assertTrue(row["seen"])
-        with mock.patch.dict(os.environ, {"SD_PREVIEW": str(self.train)}), \
-                mock.patch.object(preview, "_size", side_effect=AssertionError("measured with the switch off")):
-            self.assertEqual(self.rows(), [])
         self.waits(6, 3)
         [row] = self.rows()
         self.assertEqual((row["state"], row["what"]), ("too big", f"Preview #{self.train} is too big: A large change"))
@@ -1110,8 +1112,7 @@ class TheSize(PreviewCase):
         store = Path(self.tmp.name) / ".local/share/sd/sd.db"
         store.parent.mkdir(parents=True)
         store.write_bytes(b"this is no database" * 100)
-        with mock.patch.dict(os.environ, {"SD_PREVIEW": ""}):
-            [row] = self.rows()
+        [row] = self.rows()
         self.assertEqual(row["id"], "dark:preview")
         self.assertIn("the workflow database did not open", row["detail"])
 
