@@ -182,16 +182,6 @@ GONE = (
 
 #: Lines that may name a denied thing: decision note 1942 on sd:10.
 ALLOWED = frozenset({
-    # The upstream pull-request guard.
-    ("AGENTS.md",
-     "- Do not create pull requests in the upstream `Trellis` repository without"),
-    ("AGENTS.md",
-     "`sd-workflow` work uncovers a `Trellis`-owned change, document the"),
-    ("AGENTS.md",
-     "finding and provide a paste-ready handoff instead of opening a `Trellis` PR."),
-    ("AGENTS.md",
-     "This scope exception does not authorize unrelated work or remove specific "
-     "approval requirements for destructive actions or upstream Trellis PRs."),
     # git's own flag, not the retired handoff one: fork discovery reads a remote's push URLs (sd:12074).
     ("lib/sd_pack/sd_ship_cli_renewal.py",
      'return git(self.root, "remote", "get-url", "--push", "--all", name).split()'),

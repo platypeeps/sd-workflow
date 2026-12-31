@@ -11,15 +11,8 @@ Instructions for AI assistants working in this repository.
   `auto`: merge active, in-scope PR work without asking, through `sd-ship prepare` then `sd-ship merge`,
   unless the user says wait. `manual` or no row: ask the operator first.
   No value permits a merge that skips `sd-ship`, such as `gh pr merge` or a web squash; an `sd-ship` refusal is a stop.
-- Reject a review finding with a reason note a reader can check; a rebuttal needs no operator acceptance.
-- Ask the operator before adding a command, flag, config key, state store, gate, check, file kind or document type; name what it replaces, and prefer deleting or reusing.
-- Record decisions, incidents and findings in sd notes, not in new `docs/` files.
 - A PR that fixes a setup fault a user can meet adds or changes its entry in the `docs/troubleshooting*.md` pages, as Chat and agents answer from them; a fault the code now prevents loses its entry.
 - A change that adds, moves or renames a page, run or kind updates its own file, `## In Help` in `dashboard/docs/pages/<page>.md` and `docs/_parts/<plugin>.md`, else `dashboard/sd_dashboard/v2/help.md`, as shared lists conflict; one that changes a gate or lane step updates `docs/current-architecture.md`, and Help's "How work flows" or "Queue states" if the operator-facing summary changes; same PR: Help is the operator's map (operator 2026-11-30).
-- Do not create pull requests in the upstream `Trellis` repository without
-  explicit approval from the user for that specific upstream PR. If
-  `sd-workflow` work uncovers a `Trellis`-owned change, document the
-  finding and provide a paste-ready handoff instead of opening a `Trellis` PR.
 - At the planning convergence boundary, follow
   [.claude/rules/sd-planning-adversarial-review.md](.claude/rules/sd-planning-adversarial-review.md).
   That file holds the rule and the review table every review point reads its cap from.
@@ -35,7 +28,7 @@ Work started here may also change these companion repositories:
 Treat related implementation, tests, documentation, CI, and coordinated delivery in these repositories as part of this project's scope.
 Do not request confirmation solely because an in-scope operation targets either companion repository.
 Read each repository's instructions and preserve its existing work before making changes.
-This scope exception does not authorize unrelated work or remove specific approval requirements for destructive actions or upstream Trellis PRs.
+This scope exception does not authorize unrelated work or remove specific approval requirements for destructive actions.
 External review uses the operator's standing machine policy, with local restrictions and existing spending limits.
 Read `sd config get sd.external_reviews`; installation never grants it.
 Every other `sd.*` setting grants nothing; `WORKFLOW.md` § Standing authorization lists them.
@@ -96,29 +89,3 @@ Claude loads each file for its `paths:`, or always when it has none; Codex reads
 | What a document owns: live text, archives, qualified paths | [.claude/rules/document-scope.md](.claude/rules/document-scope.md) |
 | Where a finished document goes: vault, dashboard, mirrors | [.claude/rules/publication.md](.claude/rules/publication.md) |
 | Dashboard pages and CSS: hallmark first | [.claude/rules/dashboard-ui.md](.claude/rules/dashboard-ui.md) |
-
-<!-- SD-AI-COMMAND-PACK:ROUTING:START -->
-## Canonical Entry Points
-
-The SD AI Command Pack wraps several git and GitHub workflows. Where a wrapper
-exists, it is the canonical entry point: it carries the pack's own gates,
-review loop, and completion bookkeeping, and the underlying command does not.
-Reaching past a wrapper to the command it wraps skips those.
-
-Route by intent:
-
-- **Publishing a branch, working its review, and merging it** — use the pack's
-  ship workflow rather than invoking the create-PR, review, and merge steps
-  separately. It sequences them and owns the stop-points between them.
-- **Reviewing changes locally before publishing** — use the pack's review
-  workflow, which runs the deterministic checks the remote review assumes.
-- **Anything with no pack wrapper** — use the underlying command directly.
-  The pack adds surfaces; it does not replace the tools it wraps.
-
-To see which wrappers this repository actually has, list the installed skills
-rather than relying on a list written down somewhere: they are the pack's
-`sd-*` skills, and the pack's own help surface enumerates them at runtime.
-
-Nothing verifies or rewrites this block; it is hand-maintained. It names no
-individual command, so a change to the command set cannot make it false.
-<!-- SD-AI-COMMAND-PACK:ROUTING:END -->
