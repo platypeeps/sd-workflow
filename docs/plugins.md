@@ -235,7 +235,8 @@ Each pull request that raises it adds a row here. The names in the pack are `INT
 
 | Version | What changed | What to do |
 |---|---|---|
-| 1 | The contract this page describes now. | Write `"interface": 1`. |
+| 1 | The first version. | Nothing: the pack still serves it. |
+| 2 | The research plugin's `sd_research_slides` replaces `sd_dashboard.research_slides`. The old module still works and leaves in a later version. | Load it with `sd_dashboard.pack_module("sd_research_slides")` if you import the old one. Then write `"interface": 2`. |
 
 ## A minimal example
 

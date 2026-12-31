@@ -1,6 +1,6 @@
 {
   "prefix": "metrics",
-  "interface": 1,
+  "interface": 2,
   "name": "Metrics",
   "description": "What the work costs and how fast it is: spend against budget, delivery flow, review quality, and the contributions GitHub settled.",
   "dashboard": {"pages": "pages"}

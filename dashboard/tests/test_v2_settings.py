@@ -244,7 +244,7 @@ def fixture_plugins(case) -> Path:
     for name, prefix in (("alpha", "aa"), ("beta", "bb")):
         root = tmp / name
         root.mkdir()
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, **({"description": ALPHA_SAYS} if prefix == "aa" else {}), "config": {
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "interface": pack_module("sd_main_base").INTERFACE, **({"description": ALPHA_SAYS} if prefix == "aa" else {}), "config": {
             "folder": {"description": f"Where {name} writes.", "pattern": "[a-z]+"},
             "mode": {"description": "How it runs.", "pattern": "fast|slow"}}}), encoding="utf-8")
         real_sd("plugin", "add", str(root))

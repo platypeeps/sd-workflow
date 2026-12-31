@@ -1,6 +1,6 @@
 {
   "prefix": "publish",
-  "interface": 1,
+  "interface": 2,
   "name": "Publishing",
   "description": "Publish to on Documents and Briefs: a copy in Google Drive or Notion, and a writing piece's Drive copies.",
   "dashboard": {"pages": "pages"}

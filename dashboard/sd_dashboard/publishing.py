@@ -85,12 +85,12 @@ class NoEngine(ImportError, ValueError):
     """The research plugin's engine is not here: a read says its copies are unknown, a POST refuses with the reason."""
 
 
-def kit():
-    """`sd_research_publish`, the research plugin's engine (sd:13594), or `NoEngine` naming what is missing."""
+def kit(name: str = "sd_research_publish"):
+    """`name`, a module of the research plugin: its engine (sd:13594), or `NoEngine` naming what is missing."""
     from . import pack_module
 
     try:
-        return pack_module("sd_research_publish")
+        return pack_module(name)
     except ImportError as error:
         raise NoEngine(str(error)) from error
 
