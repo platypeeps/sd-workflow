@@ -402,6 +402,26 @@ def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], reposito
             "gate_seconds": last and last["seconds"], "pulls": pulls, "unread": unread}
 
 
+def _landed_by_hand(run, items: set[int], merged: set[str]) -> bool:
+    """Whether a run's branch with no lane entry is on main all the same (sd:16574): the branch, here and as last fetched,
+    and the worktree are gone, and since the run ended main has a commit that names one of `items`, other than the
+    `merged` ones, which the lane landed for the item's other runs. A repository that does not read proves nothing.
+    shortcut: a rebase merge puts several commits on main and the lane records one; read the range once lanes rebase.
+    """
+    lib, git, ended = pack_module("sd_lib"), pack_module("sd_review_material").read_git_material, _instant(run["released_at"])
+    if ended is None or not run["repo"] or keys.disk(run["work_path"]).exists():
+        return False
+    try:
+        root = keys.expand(run["repo"])
+        if git(root, ["for-each-ref", *(f"{place}/{run['branch']}" for place in ("refs/heads", "refs/remotes/origin"))]):
+            return False
+        named = f"(^|[^[:alnum:]_])sd:({'|'.join(map(str, sorted(items)))})([^0-9]|$)"
+        found = git(root, ["rev-list", "--first-parent", f"--since={ended.isoformat()}", "-E", f"--grep={named}", lib.branch_base(root), "--"])
+    except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError):
+        return False
+    return not merged.issuperset(found.split())
+
+
 def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     """The slices of a preview item, `items` being it and its item in each further repository: `{state, title, why, repo, at}`.
     A landed one also has its lane run's `seconds`, and any other `since`, when its work started, and
@@ -411,7 +431,7 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     that started after that entry. A run that ended with nothing to land is none, one that ended before its review
     included: the record does not say whether it left a commit. So is a cancelled entry.
     A side branch (`teammate.start`'s `into`) is part of the branch it merges into once an entry of the item has that
-    one, queued or landed since the run ended (`teammate.unlanded`'s rule).
+    one, queued or landed since the run ended (`teammate.unlanded`'s rule). A branch that landed by hand is none.
 
     With them, the lane entry of each open slice no run of the item built (sd:16438), in the shape `_tree` reads: an ended run's.
     """
@@ -425,6 +445,8 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     closed: dict[tuple[str, str], datetime] = {}
     newest: dict[tuple[str, str], str] = {}
     worktrees: dict[tuple[str, str], Any] = {}
+    built = {run["branch"] for run in runs}
+    commits: set[str] = set()
 
     def slice_(state: str, title: str, repo: str | None, at, why: str = "") -> dict:
         return {"state": state, "title": title, "why": why, "repo": repo, "at": at if _instant(at) else None}
@@ -451,6 +473,8 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             landed.append({**slice_("landed", *named, entry.get("finished_at")),
                            "seconds": _span(_instant(entry.get("started_at")), _instant(entry.get("finished_at")))})
             merged[slot] = landed[-1]
+            if slot[1] in built:
+                commits.add(str(entry.get("merge_commit")))
         elif status in reads.LANE_RESERVED:
             ahead[slot] = slice_("lane", *named, entry.get("enqueued_at"), status)
         else:
@@ -474,6 +498,10 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             bundle = carried.get((slot[0], teammate._into(connection, dict(run)) or ""))
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
             if since and ended and since >= ended:
+                continue
+            if _landed_by_hand(run, items, commits):
+                ahead.pop(slot, None)
+                first.pop(slot, None)
                 continue
             ahead[slot] = slice_("waiting", run["branch"], repos.short(run["repo"]), run["released_at"], UNQUEUED)
     for slot, one in ahead.items():
