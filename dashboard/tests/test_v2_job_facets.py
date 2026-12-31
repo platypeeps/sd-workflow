@@ -179,6 +179,15 @@ class TheFacets(health.Collectors, ScreenCase):
                 self.assertEqual(job["facets"]["speaks"]["sub"], "")
                 self.assertIn("What else the job says was not read.", job["facets"]["speaks"]["text"])
 
+    def test_a_prefix_never_makes_a_hidden_agent_a_script(self):
+        """A word of the shell, an appended or indexed setting, or a program that runs its words may stand before the agent."""
+        for prefix in ("!", "builtin", "coproc", "sudo", "sudo -u x", "doas", "setsid", "stdbuf -oL", "flock /x", "ionice", "arch -arm64", "A+=1", "A[0]=1", "A=1 B+=2", "A=1 !", "! time"):
+            for agent in ('"$AGENT" -p go', 'sh -c "claude -p go"', 'eval "claude -p go"'):
+                with self.subTest(prefix=prefix, agent=agent):
+                    job = self.schedules({"job": f"JOB_COMMAND='{prefix} {agent}'\n"})["jobs"][0]
+                    self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("scope", "spend", "proof"))), (None, "not read", "not read", "not read"))
+        self.assertEqual(self.marks("scope", {"job": "JOB_COMMAND='A+=1 B[0]=2 claude -p go --tools Read'\n"})["job"], ("ok", "1 tool", "AI command"))
+
     def test_a_plain_command_that_runs_no_agent_is_a_script(self):
         for command in ("claude update", 'sh "$HOME/x.sh"', 'python3 "$HOME/x.py" "$ARG"', '"${SD_ROOT:-$HOME/sd}/bin/sd" builds dispatch', 'A="$B" sh x.sh', 'sh "$ROOT/a.sh" -p', 'find "$HOME/.codex/x" -name "*.sh" -delete'):
             with self.subTest(command=command):

@@ -17,11 +17,12 @@ IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 #: The programs that run an agent, and the words that make one run unattended.
 AGENTS = {"claude": ("-p", "--print"), "codex": ("exec", "e"), "gemini": ("-p", "--prompt"), "opencode": ("run",)}
 SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
-#: Programs that run a command they are given; what such a command does is not read.
-RUNNERS = {".", "source", "eval", "xargs", "trap", "env", "exec", "command", "nohup", "nice", "time", "timeout", "gtimeout", "caffeinate"}
+#: Shell words and programs that run the command they are given; what such a command does is not read.
+RUNNERS = {"!", ".", "source", "eval", "exec", "command", "builtin", "coproc", "time", "trap", "xargs", "env", "nohup", "nice", "timeout", "gtimeout",
+           "caffeinate", "sudo", "doas", "setsid", "stdbuf", "gstdbuf", "flock", "ionice", "arch"}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
-_ASSIGNED = re.compile(r"[A-Za-z_]\w*=")
+_ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=")
 #: Text whose quotes pair.
 _PAIRED = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^'"])*+""", re.S)
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
