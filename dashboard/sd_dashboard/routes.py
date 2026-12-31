@@ -89,6 +89,19 @@ def _post_snooze(post, match, values):
     return snooze.request(values)
 
 
+def _get_sample_walk(handler, context, match, split, parameters, connection):
+    from . import sample_walk
+
+    return handler._json(*sample_walk.read())
+
+
+def _post_sample_walk(post, match, values):
+    from . import sample_walk
+
+    # sd:16458: the strip of a sample, on every page. The task's notes are its record, so it writes no execution journal.
+    return sample_walk.request(values)
+
+
 def _post_feedback(post, match, values):
     from . import feedback
 
@@ -574,6 +587,8 @@ ROUTES: dict[str, tuple[Route, ...]] = {
         Route("GET", r"/api/items/([1-9][0-9]{0,18})/capture-context", "/api/items/1/capture-context",
               _get_capture_context),
         Route("GET", r"/api/feedback/([1-9][0-9]{0,18})", "/api/feedback/1", _get_feedback),
+        Route("GET", "/api/sample/walk", "/api/sample/walk", _get_sample_walk, store=False),
+        Route("POST", "/api/sample/walk", "/api/sample/walk", _post_sample_walk),
         Route("POST", "/api/feedback", "/api/feedback", _post_feedback, limit=BODY_BYTES),
         Route("POST", "/api/adversarial", "/api/adversarial", _post_adversarial),
         Route("POST", "/api/chat", "/api/chat", _post_chat),

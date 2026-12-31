@@ -234,6 +234,34 @@
     main.prepend(strip);
   }
   // sample:end
+  // sample-walk:start
+  // sd:16458: under the strip of a sample, one change goes from task to merge, a press for each step. The server keeps the
+  // step and the words. The page is not loaded again after a step: that would discard what was typed while the step ran.
+  if (window.SHELL_SAMPLE) {
+    const box = document.createElement('section');
+    box.id = 'walk'; box.className = 'tile-attention'; box.tabIndex = -1; box.setAttribute('aria-label', 'Walk one change from task to merge');
+    document.getElementById('sample').after(box);
+    const draw = (w, problem, moved) => {
+      const task = html`<a href="${itemHref(w.item)}">Task #${w.item}</a>`;
+      put(box, html`<h3>Walk one change from task to merge</h3><p>${w.about}</p>
+        ${w.said ? html`<p>Step ${w.step - 1} is done. ${w.said}${moved ? ' Reload this page to see the change in its rows.' : ''}</p>` : ''}${problem ? html`<p role="alert">${problem}</p>` : ''}
+        ${w.step > w.of ? html`<p>The walk is done. ${task} has a note for each step.</p>` : html`<p>Step ${w.step} of ${w.of}: ${w.title}, with <code>${w.command}</code>. ${task}</p>
+        <button class="btn sm" type="button"${w.running ? html` disabled aria-busy="true"` : ''}>${w.running ? 'Step' : 'Run step'} ${w.step}${w.running ? ' runs' : ''}</button>`}`);
+      const button = box.querySelector('button');
+      if (moved && document.activeElement === body) (button || box).focus(); // the pressed button is gone; typing elsewhere goes on
+      if (w.running) return setTimeout(load, 1000);
+      button?.addEventListener('click', async () => {
+        button.disabled = true; button.setAttribute('aria-busy', 'true'); button.textContent = `Step ${w.step} runs`;
+        try { await post('/api/sample/walk', { step: w.step }); } catch (e) { return load(e.message); }
+        load('', true);
+      });
+    };
+    const load = async (problem, moved) => {
+      try { draw(await getJSON('/api/sample/walk'), problem, moved); } catch (e) { put(box, html`<p role="alert">The walk did not load: ${e.message}</p>`); }
+    };
+    load();
+  }
+  // sample-walk:end
   // unplaced:start
   // sd:16137: this plugin page's `<prefix>.area` setting names no area, or did not read, so the page is under Plugins.
   const unplaced = (window.SHELL_PLUGINS || []).find(p => p && p.label === page)?.unplaced;
