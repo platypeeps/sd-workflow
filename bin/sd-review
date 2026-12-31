@@ -1996,7 +1996,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
     a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read. Any finding whose
     every cited place is `unheld` (`cites_nothing`, sd:15485) posts as advisory, noted as an invalid citation.
-    A missed criterion of an item the branch does not finish does too, unless it loses data (`Criteria.finishes`, sd:16533).
+    A missed criterion of an item the branch does not finish does too, its family `criterion` and no loss said (`Criteria.finishes`, sd:16533).
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -2026,7 +2026,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
         evidence = record.get("evidence")
         note = (RULED_NOTE if isinstance(evidence, str) and evidence.strip() else REPEAT_NOTE) if _repeat(finding) \
             else CITATION_NOTE if unheld and record["path"].strip() not in LANE_PATHS and unheld(record) \
-            else sd_review_material.SLICE_NOTE if blocking and finishes(record) is False and sd_review_lenses.no_loss_said(record) \
+            else sd_review_material.SLICE_NOTE if blocking and finishes(record) is False and record.get("family") == "criterion" and sd_review_lenses.no_loss_said(record) \
             else _downgrade(record) if blocking else None
         if note:
             blocking = False

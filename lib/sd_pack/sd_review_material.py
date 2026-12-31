@@ -527,13 +527,21 @@ def design_criteria(page: str) -> list[str]:
 
 
 def body_criteria(text: str) -> list[str]:
-    """What an item's text states after each `CRITERIA_MARK`, to the end of that paragraph or list."""
+    """What an item's text states after each `CRITERIA_MARK`, to the end of that paragraph or list, or to the next
+    `Label:`, where the `Check:` the lane reads ends too (`sd_db.build_lane.CITED`): `Check: a. Scope: b` states
+    `a.`, the text an exact `Waive:` line names. An unindented label line ends the list; any other ends its entry."""
+    sd_lib.import_sd_db()
+    from sd_db.build_lane import LABEL  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
+
+    section, piece = re.compile(rf"\n(?={LABEL})"), re.compile(rf"\n[ \t]*{LABEL}|(?<=[.;!?])[ \t]+{LABEL}")
     marks, found = list(CRITERIA_MARK.finditer(text)), []
     for mark, end in zip(marks, [*(later.start() for later in marks[1:]), len(text)], strict=False):
-        said = BLOCK_END.split(text[mark.end():end], maxsplit=1)[0]
+        said = section.split(BLOCK_END.split(text[mark.end():end], maxsplit=1)[0], maxsplit=1)[0]
         lead, *entries = BULLET.split(said)
-        apart = mark[1] or lead.strip() and not lead.rstrip().endswith(":")  # a list beside the mark, or after a whole sentence
-        found += [lead, *([] if apart else entries)]
+        head, *labelled = piece.split(lead, maxsplit=1)
+        # a list beside the mark, under another label, or after a whole sentence
+        apart = mark[1] or labelled or head.strip() and not head.rstrip().endswith(":")
+        found += [head, *([] if apart else (piece.split(entry, maxsplit=1)[0] for entry in entries))]
     return found
 
 

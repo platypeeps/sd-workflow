@@ -91,6 +91,14 @@ class CriteriaPromptTests(CriteriaFixture):
         self.assertNotIn("the second", prompt)
         self.assertEqual(line, f"sd:{item} (finished): 2 of 3 sent from the item body, 1 waived")
 
+    def test_a_waiver_names_a_criterion_that_a_label_follows(self) -> None:
+        item = self.item("Check: tests/a.py passes. Scope: lib/x.py stays as is.")
+        self.note(item, "Waive: tests/a.py passes.")
+        self.commit(f"feat: stop\n\nCloses: sd:{item}")
+        prompt, line, _stderr = self.asked()
+        self.assertNotIn(material.CRITERIA_HEADER, prompt)
+        self.assertEqual(line, f"sd:{item} (finished): 0 of 1 sent from the item body, 1 waived")
+
     def test_the_design_page_at_the_reviewed_head_states_them_before_the_body(self) -> None:
         item = self.item()
         self.design("one", item, "the page's\n      own criterion", "a second")
@@ -156,6 +164,14 @@ class CriteriaPromptTests(CriteriaFixture):
                 ("- Check: a\n- Owner: b", ["a"]),
                 ("Check: a\n## Next\ntext", ["a"]),
                 ("Check:\n\nCheck: \ud800 é", ["? é"]),
+                # A `Label:` ends a criterion as it ends the `Check:` the lane reads (`sd_db.build_lane.CITED`).
+                ("Check: tests/a.py passes. Scope: lib/x.py stays as is.", ["tests/a.py passes."]),
+                ("Check: tests/a.py\n  Reason: lib/x.py broke.", ["tests/a.py"]),
+                ("Check: tests/a.py passes. Root cause: lib/x.py.", ["tests/a.py passes."]),
+                ("Done when: a\n**Reason:** b", ["a"]),
+                ("Done when:\n- a\n- b. Note: c\nScope:\n- x", ["a", "b."]),
+                ("Check: a. Scope:\n- x\n- y", ["a."]),
+                ("Check:\n- Makefile: a target\n- b", ["Makefile: a target", "b"]),
                 ("sd-check: pass. | Check: a table cell |", []), ("", [])):
             with self.subTest(text=text):
                 self.assertEqual(list(filter(None, map(material.criterion_text, material.body_criteria(text)))), stated)
@@ -194,6 +210,9 @@ class CriteriaDispositionTests(CriteriaFixture):
                         f"the write of sd:{item} criterion 1: races"):
             with self.subTest(summary=summary):
                 self.assertEqual(self.reviewed(summary)["disposition"], "blocking")
+        # A defect in what the slice does is no plain miss, though it names a criterion that was sent.
+        row = self.reviewed(f"sd:{item} criterion 1: the stop skips a row", family="correctness")
+        self.assertEqual((row["disposition"], row["summary"]), ("blocking", f"sd:{item} criterion 1: the stop skips a row"))
 
 
 if __name__ == "__main__":
