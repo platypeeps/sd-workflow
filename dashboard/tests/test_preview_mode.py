@@ -872,7 +872,9 @@ class TheSize(PreviewCase):
         self.entry("two", "merged", item=self.train, branch="two", repository="example/third", at=ended.isoformat(),
                    finished_at=(ended + timedelta(days=1)).isoformat(), merge_commit=merged)
         waits(["one"], "too_big")  # the lane landed that commit for the item's other branch
+        self.git("merge", "-q", "--squash", "kept-one")
         lands(f"feat: batch of changes\n\nIt carries a slice of (sd:{self.train}).", 1)
+        self.assertEqual((self.main / "one é.txt").read_text(), "line\n" * 5, "main has the run's work")
         waits([], "fine")
         self.assertEqual(self.rows(), [])
         for ref in ("refs/heads/one", "refs/remotes/origin/one"):
