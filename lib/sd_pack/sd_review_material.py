@@ -7,6 +7,7 @@ import codecs
 import contextlib
 import difflib
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -494,6 +495,9 @@ BULLET = re.compile(r"^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?", re.M
 #: Where a paragraph or list ends: a heading, or a blank line before text that is neither indented nor a list item.
 BLOCK_END = re.compile(rf"\n(?=#{{1,6}}[ \t])|\n[ \t]*\n(?=\S)(?!{BULLET.pattern[1:]})")
 CRITERIA_SECTION = re.compile(r"^##[ \t]+Acceptance criteria[ \t]*\n(.*?)(?=^##?[ \t]|\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE)
+#: The line under a Markdown table's header, and what surrounds a row's text: the outer pipes and a first cell that numbers it.
+TABLE_RULE = re.compile(r"^(?=.*\|)(?=.*-)[ \t:|-]+\n", re.MULTILINE)
+ROW_EDGES = re.compile(r"^[ \t]*\|?(?:[ \t]*[0-9]{1,9}[ \t]*\|)?|\|[ \t]*$")
 #: A marker opens a line, bare, bold or as a list item, or follows a sentence: `Pre-build check:` states nothing.
 CRITERIA_MARK = re.compile(r"(?:^[ \t]*([-*+][ \t]+)?(?:\*\*)?|(?<=[.!?)`][ \t]))(?:Done when|Check|Acceptance criteria):(?:\*\*)?", re.MULTILINE)
 
@@ -521,9 +525,15 @@ def waived_by(body: Any) -> set[str]:
 
 
 def design_criteria(page: str) -> list[str]:
-    """Each list item of a design page's `## Acceptance criteria`."""
+    """Each list item of a design page's `## Acceptance criteria`, or each table row of one that has no list (sd:16589)."""
     section = CRITERIA_SECTION.search(page)
-    return [BLOCK_END.split(entry, maxsplit=1)[0] for entry in BULLET.split(section[1])[1:]] if section else []
+    if section is None:
+        return []
+    if listed := BULLET.split(section[1])[1:]:
+        return [BLOCK_END.split(entry, maxsplit=1)[0] for entry in listed]
+    rows = (ROW_EDGES.sub("", line) for table in TABLE_RULE.split(section[1])[1:]
+            for line in itertools.takewhile(lambda line: "|" in line, table.splitlines()))
+    return [row for row in rows if re.search(r"\w", row)]
 
 
 def body_criteria(text: str) -> list[str]:

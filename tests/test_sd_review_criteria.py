@@ -109,6 +109,21 @@ class CriteriaPromptTests(CriteriaFixture):
         self.assertNotIn("a stopped run", prompt)
         self.assertEqual(line, f"sd:{item} (finished): 2 of 2 sent from docs/work/one/design.md")
 
+    def test_what_a_design_states(self) -> None:
+        """sd:16589: a design whose criteria are a table stated none, and the review read the item body in their place."""
+        numbered = "| # | Check | Result |\n| --- | :-: | --- |\n| 1 | a run at $10 | It stops |\n| 2 | `é` \\| b | It starts |\n"
+        for name, section, stated in (
+                ("a numbered table", f"Each fails first.\n\n{numbered}", ["a run at $10 | It stops", "`é` \\| b | It starts"]),
+                ("the section ends the page", numbered.rstrip("\n"), ["a run at $10 | It stops", "`é` \\| b | It starts"]),
+                ("no outer pipes", "Check | Result\n--- | ---\na | b\n\nc | d\n", ["a | b"]),
+                ("two tables", "| Check |\n| --- |\n| a |\n\n| Check |\n|---|\n| b |\n| |\n", ["a", "b"]),
+                ("a table with no row", "| Check |\n| --- |\n", []),
+                ("no table", "a | b\n\n---\n\nc | d\n", []),
+                ("bullets read as before", f"- [ ] first\n- second\n\n{numbered}", ["first", "second"])):
+            with self.subTest(name):
+                page = f"## Acceptance criteria\n\n{section}"
+                self.assertEqual([material.criterion_text(text) for text in material.design_criteria(page)], stated)
+
     def test_two_designs_for_one_item_send_no_criteria(self) -> None:
         item = self.item()
         self.design("one", item, "a")

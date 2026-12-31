@@ -60,3 +60,11 @@ The rest is what this browser keeps. The theme is Dark, Light or System
 or Widest, or any width from 176 to 384 px dragged at its edge
 (`shell.railWidth`, sd:3445). A change saves at once and says Saved. Both live
 in the browser's storage, so another browser keeps its own.
+
+## In Help (260)
+
+- [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
+
+## In Help (280)
+
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail where each page's `Area` says (the Areas group, another group, or under an entry), else under the area its plugin's `area` setting names, else in the Plugins group, and in the command palette. This machine lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.

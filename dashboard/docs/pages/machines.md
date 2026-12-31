@@ -255,3 +255,7 @@ count shows it again. A snooze read that fails hides nothing and says so.
 Ignore, beside Snooze, is a snooze with no end (sd:5470): it posts `until`
 `forever`, so only a changed problem or Unignore shows the row again. An
 ignored row is not under Snoozed; Show ignored lists it, with its Unignore.
+
+## In Help (220)
+
+- Machines, at `/machines`, built in, off on a new install, and turned on or off in Settings, under Plugins: are the machines well? Overview shows the hub over its satellites, with each one's state and its last refresh. This machine holds one machine's lamps by area: disk, services, ports, containers, doctor and AWS. Services lists the outside services you depend on. Sessions lists the Claude sessions here. Off, no page links to it; Jobs and the GitHub plugin's pages keep their readings. Two GitHub plugin pages hold the rest: Repos, at `/github/repos`, has each repository's settings; Checkouts, at `/github/checkouts`, has the worktrees and branches, and its Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm.

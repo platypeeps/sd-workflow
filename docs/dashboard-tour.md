@@ -25,11 +25,8 @@ What needs you, and what waits on a ruling.
 - **Today**: what is going on, then what needs you. It is always first.
   Its views are Needs you, Queue, Since yesterday and Timeline.
   The Queue has three forms, picked in the View dropdown: Table, Flow (one column per stage) and Stages (what needs you, then one bar per repository).
-  - **Briefs**: the routine briefs, new first. Mark one read, or mark all read.
-    The Topics button opens the research topics the briefs follow, at `/briefs/topics`.
-    It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
-- **Decide**: the questions and rulings that wait on you, and the Ideas and Followups queues. It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
-- **Messages**: the Slack messages that the watchers flagged. It is a built-in plugin, and Slack, which feeds it, is another. Both are off on a new install: Settings, under Plugins, turns each on or off.
+{% include tour.md group="today" indent="  " %}
+{% include tour.md group="now" %}
 
 ### Work
 
@@ -39,8 +36,7 @@ The work items and where they stand.
   It comes from the GitHub plugin, which adds two sub-entries:
   - **Checkouts**: the worktrees, merged branches and missing checkouts of this machine, with their cleanup.
   - **Repos**: the repository table and each repository's settings.
-- **Tickets**: the tickets assigned to you, filed by you or watched. A plugin can add the tickets of its own tracker.
-  It is a built-in plugin: Settings, under Plugins, turns it off.
+{% include tour.md group="work" %}
 - **Tasks**: every item except ideas and your followups, with its notes, status and controls.
   Each item also has its own page at `/items/<n>`.
 - **Research** and **Writing**: the research repositories, and each writing piece with its stage.
@@ -50,12 +46,8 @@ The work items and where they stand.
 What you keep and read.
 
 - **Files**: what is made and kept. It has four sub-entries:
-  - **Designs**: the drawn pages of your design checkout. It is a built-in plugin: Settings, under Plugins, turns it off.
-  - **Documents**: every document and generated report on disk.
-  - **Learning**: one list of books, articles, courses and videos. Its built-in plugin is Vault: Settings, under Plugins, turns it off.
-  - **Studio**: the creative projects and their files.
-- **Notes**: the last seven days, with merges, items and, while Vault is on, the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Skills**: the skills the pack ships, and the repositories watched for ideas. It is a built-in plugin: Settings, under Plugins, turns it off.
+{% include tour.md group="files" indent="  " %}
+{% include tour.md group="knowledge" %}
 - **Watches**: the company and product watches.
 
 ### Areas
@@ -74,10 +66,7 @@ The state of the machines and the jobs.
 
 Each entry answers one question. A plugin can add its own pages under one.
 
-- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules, Facets and Cadence. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions. It is a built-in plugin: Settings, under Plugins, turns it off.
+{% include tour.md group="fleet" %}
 
 ### Settings and Help
 

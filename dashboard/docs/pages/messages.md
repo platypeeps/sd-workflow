@@ -53,3 +53,7 @@ group with more says "in its newest 10000 messages" beside its count.
 The view is read-only: Mark read shows with the filter off.
 With no names listed, the page links to Settings instead of the chip.
 Followups are not on this page, so the filter covers messages only.
+
+## In Help (40)
+
+- Messages, at `/messages`, built in, off on a new install, and turned on or off in Settings, under Plugins: the messages the watchers flagged, one group per watcher, to read and mark read; the built-in Slack plugin feeds it, and with Slack off the page says so; Needs me shows the new ones that name you or answer a thread you wrote in, with nothing from you since; Mentions me and Range (1 hour, 1 day, 7 days, by the time sent) narrow it too; a group shows 25 threads a page, and its Mark read marks every page; Expand all and Collapse all act on every group; the newest Slack digest links at its top. The Area pick shows one area's watchers: a plugin lists its own in its `watchers` key (`sd config set <prefix>.watchers a, b`), and the core list's are Personal.

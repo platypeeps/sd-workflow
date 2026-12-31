@@ -36,3 +36,7 @@ Clear all drops it. The URL keeps `?age=7` or `?age=30`; Any writes nothing,
 and any other value is ignored. The Changed 7 d lamp is unchanged.
 Observed rereads `/api/designs`. The page reads through the shell's reader,
 `read.js`. The old listing was retired in sd:3402.
+
+## In Help (250)
+
+- Designs, at `/designs`, built in, off on a new install, and turned on or off in Settings, under Plugins: the drawn pages of your design checkout, with their screenshots, and the products with a brief and no page.
