@@ -43,7 +43,6 @@ The rules for picking, building, reviewing, enqueueing and merging lane work.
 - Count gates with `sd gate status --json`; stop a ship chain by its process group (`kill -- -<pgid>`).
 - Before a builder merges main, stop every queued ship for that item; enqueue only after its final report, once `ListAgents`, where the harness has it, shows it idle; a builder never pushes to a branch handed to the lane: shared-worktree writes lost commits.
 - Run mechanical builder work on Sonnet; design, review fixes and concurrency work on Opus.
-- Run a suite as the gate does, `make test SUITE=<name>` against the pinned pack in `.ci/pack`.
 - Pause a scheduled job, or hold its merge, while an approval it depends on is pending.
 
 ## Accepted risks of unattended runs

@@ -590,6 +590,57 @@ class TheReviewRounds(Fixture):
             self.assertEqual(self.doc()["reviews"], {"error": "OperationalError: database is locked"})
 
 
+class TheRepoFixRounds(Fixture):
+    """sd:16535: per managed repo, the fix rounds of its newest reviewed builds."""
+
+    def build(self, repo, *runs, scope="build"):
+        """One build of `repo` with a run per `(review_round, session, step)`."""
+        from sd_db.writes import create_build
+
+        lead = create_build(self.connection, item=self.item("Built", kind="task", repo=repo), role="author",
+                            status="done", lane="parallel")
+        self.connection.execute("UPDATE build SET scope = ? WHERE id = ?", (scope, lead))
+        for number, (rounds, session, step) in enumerate(runs, 1):
+            self.connection.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, step, "
+                "session_id, review_round, created_at, updated_at) VALUES (?, ?, ?, ?, 'build/sd-1', 'fixture', "
+                "'/w', '/w', ?, ?, ?, ?, ?)", (f"r{lead}-{number}", lead, number, repo, step, session, rounds, NOW, NOW))
+        self.connection.commit()
+
+    def managed(self, name):
+        repo = self.repo(name)
+        self.connection.execute("UPDATE repo SET managed = 1 WHERE path = ?", (repo,))
+        self.connection.commit()
+        return repo
+
+    def test_a_repo_counts_its_newest_ten_reviewed_builds(self):
+        hard, easy = self.managed("hard"), self.managed("easy")
+        self.build(hard, (90, "old", "enqueued"))  # the eleventh newest: out
+        for number in range(9):
+            self.build(hard, (3 if number < 4 else 0, f"s{number}", "enqueued"))
+        # A resumed run carries its session's rounds over: 2 then 3 is 3 rounds, not 5.
+        self.build(hard, (2, "same", "reviewing"), (3, "same", "enqueued"))
+        self.build(hard, (0, "lost", "building"))  # never reached review
+        self.build(hard, (50, "draft", "enqueued"), scope="draft")
+        for _ in range(5):
+            self.build(easy, (0, None, "enqueued"))
+        self.assertEqual(self.doc()["rounds"], {"error": "", "last": 10, "least": 5, "few": 0, "repos": [
+            {"repo": "hard", "builds": 10, "fixed": 5, "mean": 1.5},
+            {"repo": "easy", "builds": 5, "fixed": 0, "mean": 0.0}]})
+
+    def test_a_repo_with_too_few_builds_is_counted_and_an_unmanaged_one_is_left_out(self):
+        few, foreign = self.managed("few"), self.repo("foreign")
+        for _ in range(4):
+            self.build(few, (9, None, "enqueued"))
+        for _ in range(5):
+            self.build(foreign, (9, None, "enqueued"))
+        self.assertEqual(self.doc()["rounds"], {"error": "", "last": 10, "least": 5, "few": 1, "repos": []})
+
+    def test_a_failed_read_is_the_parts_error(self):
+        with mock.patch.object(metrics_screen, "repo_fix_rounds", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["rounds"], {"error": "OperationalError: database is locked"})
+
+
 class TheFixRate(Fixture):
     """sd:11191: per repo, the share of items landed in 30 days a follow-up fix cited within 7 days."""
 
@@ -3951,7 +4002,23 @@ await flush();"""
         card = self.card("reviews")
         self.assertEqual(re.findall(r'<p class="headline" id="([a-z-]+)"', card),
                          ["rev-line", "fix-line", "acc-line"])
-        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 3)
+        self.assertEqual(re.findall(r"<details[^>]*>", card), ['<details class="more">'] * 4)
+
+    def test_fix_rounds_per_repo_lists_each_repo_and_says_which_are_left_out(self):
+        """sd:16535: one row per repo, its name escaped; the note counts the repos with too few builds."""
+        doc = self.doc()
+        doc["rounds"] = {"error": "", "last": 10, "least": 5, "few": 2,
+                         "repos": [{"repo": "hard <b>", "builds": 10, "fixed": 7, "mean": 3.25}]}
+        script = "R.body = ELS['rounds-body'].html; R.note = ELS['rounds-note'].textContent;"
+        out = self.run_page(script, doc)["R"]
+        self.assertIn("hard &lt;b&gt;", out["body"])
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', out["body"]), ["10", "7", "3.3"])
+        self.assertEqual(out["note"], "The newest 10 reviewed builds of each managed repository. "
+                                      "2 repositories with under 5 are not listed.")
+        doc["rounds"] = {"error": "", "last": 10, "least": 5, "few": 0, "repos": []}
+        self.assertIn("No managed repository has 5 reviewed builds yet.", self.run_page(script, doc)["R"]["body"])
+        doc["rounds"] = {"error": "OperationalError: database is locked"}
+        self.assertIn("database is locked", self.run_page(script, doc)["R"]["body"])
 
     def test_an_unread_fix_rate_says_so_on_its_line(self):
         doc = self.doc()
@@ -4123,7 +4190,7 @@ await flush();"""
         card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
         self.assertIn("Review quality", card)
         details = re.findall(r"<details[^>]*>", card)
-        self.assertEqual(len(details), 3)
+        self.assertEqual(len(details), 4)
         self.assertTrue(all(" open" not in tag for tag in details), details)
         self.assertLess(card.index('id="rev-line"'), card.index('id="rev-table"'))
         self.assertLess(card.index('id="acc-line"'), card.index('id="acc-table"'))
