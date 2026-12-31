@@ -10,6 +10,7 @@ With no operator present, file each question as that file says and answer none; 
 
 1. Collect
    - every planning, ready or blocked item, each with its open question notes;
+   - every open followup, with its due date and its `waits on:` line: `sd store items --open --kind followup --belongs-to <repo>` for each repo, every row;
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
      Read every row, never cut by `head`: one cut list hid parked items from a triage;
@@ -90,6 +91,9 @@ With no operator present, file each question as that file says and answer none; 
    - It waits on the operator: add it to the questions for step 4.
      A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
      make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.
+   - An open followup, one this run made included: one a builder can do becomes a task (`sd task edit N --kind task`), then is decided as a planning item above.
+     First set a ready one to planning (`sd task status N planning`), or auto-pickup takes the new task before its holds are read. Bind the first write with `--if-revision` as above.
+     Any other followup says who does the step, and has a due date or a waits-on item; one with neither a date nor a wait gets one or is closed: `sd task edit N --due <YYYY-MM-DD>`, `sd task edit N --blocked-by K`, or `sd task cancel N --reason "<reason>"`.
    - Otherwise: leave it as it is, with a note naming what it still waits on: an item, a date, a measurement, or the operator.
 
 3. Build
