@@ -789,7 +789,8 @@ class ReviewSteps:
     def matched(self, fork: str, head: str, known: Collection[str]) -> set[str]:
         """The paths past `known` where `head` still holds an edit one of the branch's own commits made, as that
         commit with `fork` merged in reads the same there: main made the edit too, so no diff shows it. An edit
-        the branch dropped for main's reads otherwise, and is main's (sd:16566)."""
+        the branch dropped for main's reads otherwise, and is main's (sd:16566). A commit git cannot merge (one
+        side deletes what the other edits) proves no drop, so its paths count too."""
         def names(*args: str) -> set[str]:
             return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--root", "--no-commit-id",
                                            "--name-only", "-z", "--no-renames", *args], env=self.env).split("\0")))
@@ -797,7 +798,10 @@ class ReviewSteps:
         for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--no-merges", head, f"^{fork}"],
                             env=self.env).split():
             if paths := names(commit) - found - set(known):
-                found |= paths - names(self.with_fork(commit, fork), head)
+                try:
+                    found |= paths - names(self.with_fork(commit, fork), head)
+                except Unread:
+                    found |= paths
         return found
 
     def file_follow_up(self, row: dict, head: str, *, rebut: bool = True, past_cap: bool = False) -> None:

@@ -5016,26 +5016,29 @@ class Supervise(Case):
         def code(name, text, end="pass"):
             return f"def {name}():\n    {text}\n\n\ndef {name}_end():\n    {end}\n"
 
-        commit(own=code("own", "return 1"), beside=code("beside", "pass"), dropped=code("dropped", "pass"))
+        commit(own=code("own", "return 1"), beside=code("beside", "pass"), dropped=code("dropped", "pass"),
+               gone=code("gone", "pass"))
         run("update-ref", "refs/remotes/origin/main", "HEAD")
         run("checkout", "-q", "-b", "topic")
         since = commit(own=code("own", "return 2"), early=code("early", "pass"))
         commit(fixed=code("fixed", "pass"), beside=code("beside", "raise"), dropped=code("dropped", "raise"))
+        run("rm", "-q", "gone.py")  # git merges no delete with main's edit: unknown, so the branch's
         commit(own=code("own", "return 3"))
         run("checkout", "-q", "--detach", "origin/main")
         theirs = code("dropped", "assert 1")
         commit(early=code("early", "pass"), fixed=code("fixed", "pass"), beside=code("beside", "raise", "assert 1"),
-               dropped=theirs, theirs=code("theirs", "pass"))
+               dropped=theirs, theirs=code("theirs", "pass"), gone=code("gone", "assert 1"))
         run("update-ref", "refs/remotes/origin/main", "HEAD")
         run("checkout", "-q", "topic")
-        with self.assertRaises(subprocess.CalledProcessError):  # dropped.py conflicts
+        with self.assertRaises(subprocess.CalledProcessError):  # dropped.py and gone.py conflict
             run("merge", "-q", "--no-edit", "origin/main")
         head = commit(dropped=theirs)
         rows = [{"path": f"{name}.py", "line": 2, "summary": "wrong value"}
                 for name in ("early", "fixed", "beside", "dropped", "theirs")]
         with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
             self.assertEqual(supervisor.branch_delta(since, head),
-                             {"own.py": {2}, "early.py": set(), "fixed.py": set(), "beside.py": set()})
+                             {"own.py": {2}, "early.py": set(), "fixed.py": set(), "beside.py": set(),
+                              "gone.py": set()})
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": rows},
                                                 {**self.PRIOR, "subject": {"head": since}}, head)
         self.assertEqual(kept["blockers"], rows[:3], "a blocker in a file the builder wrote was filed")
