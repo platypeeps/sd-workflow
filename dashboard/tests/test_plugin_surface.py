@@ -23,12 +23,13 @@ import sd_dashboard
 
 #: What plugin code imports, by module: its pages, their `lib/` and a plugin's own commands.
 CODE = {
-    "sd_dashboard": ("adversarial", "documents", "fix_session", "notes_screen", "pack_bin", "pack_call",
-                     "pack_library", "realm_sweep", "research_slides", "runner_environment", "setting_rows",
-                     "source_intake", "sweep", "v2"),
+    "sd_dashboard": ("adversarial", "designs", "documents", "fix_session", "notes_screen", "pack_bin", "pack_call",
+                     "pack_library", "pack_module", "realm_sweep", "research_slides", "runner_environment",
+                     "setting_rows", "source_intake", "sweep", "v2"),
     "sd_dashboard.adversarial": ("source_reviews",),
     "sd_dashboard.claude_env": ("SHELL_ENV",),
     "sd_dashboard.command_journal": ("UNKNOWN", "Command", "Settle", "holder_item", "key", "moment", "tail"),
+    "sd_dashboard.designs": ("SEGMENT", "resolve"),
     "sd_dashboard.documents": ("PUBLISHED", "REPO_ROOT", "config_dir", "pipe_lines", "roots", "within"),
     "sd_dashboard.documents_screen": ("views",),
     "sd_dashboard.management_screen": ("LOG_BYTES", "job_log", "log_tail", "unreadable"),
@@ -66,16 +67,17 @@ CODE = {
     "sd_db.records": ("MissingItem", "edit_row", "get_row", "list_rows", "rules_for"),
     "sd_db.repos": ("RepoRefusal", "registered", "repo_channels", "row_for", "set_declaration"),
     "sd_db.runner_exec": ("open_output",),
+    "sd_db.sources.vault": ("SOURCE",),
     "sd_db.untrusted": ("RULE", "wrap"),
-    "sd_db.workflow": ("AREAS", "SWEEP_WAIT_QUESTION", "StaleItem", "WorkflowError", "add_item_note", "capture_task",
-                       "item_area", "item_state"),
+    "sd_db.workflow": ("AREAS", "MissingItem", "SWEEP_WAIT_QUESTION", "StaleItem", "WorkflowError", "add_item_note",
+                       "capture_task", "item_area", "item_state"),
     "sd_db.writes": ("SETTING_VALUE_LENGTH", "SettingStale", "add_note", "now", "read_settings", "record_state",
                      "set_item_fields", "set_note_body", "set_setting", "set_view", "unresolved_state"),
     "sd_db.writing": ("mirror_texts", "piece_out", "piece_parked"),
     # The pack's command modules, which a plugin's own command imports beside `bin/`.
     "sd_fleet": ("agents_placeholder", "owner_slug"),
-    "sd_lib": ("BIN_ROOT", "GIT_TIMEOUT_SECONDS", "git_output", "import_sd_db", "imports_agents",
-               "main_worktree_root"),
+    "sd_lib": ("BIN_ROOT", "GIT_TIMEOUT_SECONDS", "GroupTimeout", "git_output", "import_sd_db",
+               "imports_agents", "main_worktree_root", "run_group"),
     "sd_workflow_files": ("yaml_uncommented",),
 }
 

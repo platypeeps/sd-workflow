@@ -75,6 +75,9 @@ A narrowed run skips coverage combination and the installer coverage gate, then 
 The other three checks still run over their full scope.
 A narrowed run does not replace the full check before a push.
 
+Run one module with `make test SUITE=tests.sd_db.test_build_run`.
+The gate's runner splits the modules in its `SPLIT_MODULES` table into parallel shards, and fails when one shard fails.
+
 The lane gate takes the same path (sd:11313).
 `sd-check --base` exports the merge base as `SD_CHECK_FORK`; in gate mode the Makefile tests the paths changed since it.
 A narrowed gate run exits 0 and says so.
