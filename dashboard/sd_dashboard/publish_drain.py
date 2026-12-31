@@ -1,6 +1,6 @@
 """Publish now (sd:5102): one headless drain of a document's mirror requests, by the pack's publication contract.
 
-A Documents row posts `/api/documents/publish-now` with `{"root", "file"}`, a Briefs row `/api/briefs/publish-now` with
+A Documents row posts `/api/publish/documents/publish-now` with `{"root", "file"}`, a Briefs row `/api/publish/briefs/publish-now` with
 `{"item"}`. `start` runs in the POST, in the adversarial review's run shape (`adversarial.py`), and answers 202 at once:
 
 1. The lock, `<state>/lock`, taken without waiting: a second drain while one holds it is a 409 naming the run.
@@ -39,7 +39,7 @@ The outcome is read from the queue, not from the model: a request whose receipt 
 `delivered`, with the receipt's URL; any other is `left`, and the run is `failed`. A request left behind is the safe
 state the contract's failure table recovers from at the next drain.
 
-`status` answers `GET /api/documents/publish-now/<id>` from the state file, as `adversarial.status` does.
+`status` answers `GET /api/publish/documents/publish-now/<id>` from the state file, as `adversarial.status` does.
 """
 
 from __future__ import annotations
@@ -293,7 +293,7 @@ def request(values: dict, *, config_path=None, repo_root=None):
 
 
 def brief_request(values: dict):
-    """POST /api/briefs/publish-now: `{item}` naming a routine brief; the start as a write."""
+    """POST /api/publish/briefs/publish-now: `{item}` naming a routine brief; the start as a write."""
     from . import publishing
 
     if set(values) != {"item"} or type(values["item"]) is not int:

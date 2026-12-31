@@ -145,6 +145,16 @@ R.a = [live('a'), OBJ.get('a').type, OBJ.get('a').label]; R.b = live('b');""")
         self.assertEqual(out["picked"], ["b"], "a dropped row kept its pick, or a kept row lost its pick")
         self.assertTrue(out["R"]["b"])
 
+    def test_a_read_leaves_the_picks_of_another_readers_rows(self):
+        """sd:16444: Jobs has a reader per view, and a read of one view dropped the picks made in another."""
+        out = run("""const shell = make(), other = { ...spec, adopt: d => ({ objects: d.rows.map(id => ({ id, type: 'row', label: id })) }), draw() {}, first: () => null, current: () => null };
+const r = shell(spec), o = shell(other);
+r.load(); await flush(); HELD[0].ok(200, doc(1, ['a', 'b'])); await flush(); C.pick('a'); C.pick('b');
+o.load(); await flush(); HELD[1].ok(200, { rows: ['x'] }); await flush(); R.kept = [...PICKED];
+C.pick('x'); o.load(); await flush(); HELD[2].ok(500, {}); await flush(); R.own = [...PICKED];
+r.load(); await flush(); HELD[3].ok(200, doc(2, ['b'])); await flush(); R.gone = [...PICKED];""")
+        self.assertEqual(out["R"], {"kept": ["a", "b"], "own": ["a", "b"], "gone": ["b"]})
+
     def test_a_selection_the_next_read_drops_clears(self):
         out = run("""const r = make()(spec);
 r.load(); await flush(); HELD[0].ok(200, doc(1, ['a'])); await flush();

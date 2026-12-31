@@ -361,8 +361,11 @@
     const { html } = window.markup;
     return html`<svg class="i" aria-hidden="true"><use href="#i-${PUB_ICON[ch]}"/></svg>`;
   }
+  // sd:16364: SHELL_PARTS (sections.js) without Publishing is the plugin off: no page draws a control or a fill of it.
+  const publishing = () => !window.SHELL_PARTS || window.SHELL_PARTS.includes('Publishing');
   // One sample mark per fill, as a table's help line takes it (shell.list.help): [[mark, meaning]].
   function pubLegend() {
+    if (!publishing()) return [];
     const { html } = window.markup;
     return Object.entries(PUB_STATE).map(([k, w]) => [html`<span class="pub"><span class="pub-notion ${k}" aria-hidden="true">${pubGlyph('notion')}</span></span>`, w]);
   }
@@ -399,7 +402,7 @@
   }
 
   // Publish to and Publish now (sd:5102), for a research document on Documents and a routine brief on Briefs. `on` is the
-  // row's noun; `base` the page's API (`/api/documents`, `/api/briefs`); `payload(o)` what names the row; `cli(o, channel)`
+  // row's noun; `base` its API (`/api/publish/documents`, `/api/publish/briefs`); `payload(o)` what names the row; `cli(o, channel)`
   // the line by hand; `reread()` the page's reread. Publish to ticks one destination: POST <base>/publish adds its designation
   // (research.conf.py for a document, the item's fields.publish for a brief) and queues it through the pack. Unticking
   // (Remove copy, sd:5489) posts <base>/unpublish: the pack queues the copy for the trash, then the designation goes; it
@@ -421,6 +424,7 @@
       e => followDrain(base, key, { ...run, unread: e.message }, reread)), DRAIN_POLL);
   }
   function publishCommands(on, { base, payload, cli, reread }) {
+    if (!publishing()) return [];
     return [
       { id: `${on}.publish`, on: `${on} destination`, label: 'Publish to', does: 'Marks this destination and queues the copy; Publish now sends it.', icon: 'send', risk: 'safe', askFirst: true, executes: true,
         when: o => o.set ? `already designated for ${o.name}; untick it to remove the copy` : o.why || true,
@@ -544,5 +548,5 @@
 
   // The last answer runAction drew for an object: a caller that acts on success reads its exit (sd:11372).
   const ran = id => RAN.get(id);
-  window.commands = { HOTFIX_SET, SUPER_OFF, hotfixField, hotfixSelect, hotfixSet, answered, ran, fix, dependabotFix, grill, applyReview, refreshGate, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  window.commands = { HOTFIX_SET, SUPER_OFF, hotfixField, hotfixSelect, hotfixSet, answered, ran, fix, dependabotFix, grill, applyReview, refreshGate, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, publishing, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();

@@ -1,14 +1,14 @@
 <!doctype html>
 <!--
-  Messages (sd:11382), at /messages: the original messages the Slack watchers read, one group per watcher on the watch
-  list (Settings, dashboard.message_watchers). A group's summary, the one the watcher keeps, opens with the group; its
+  Messages (sd:11382), at /messages: the original messages its sources' watchers read, one group per watcher on a watch
+  list. Slack is a source, a plugin of its own (sd:15850); its list is Settings, dashboard.message_watchers. A group's summary, the one the watcher keeps, opens with the group; its
   messages follow, newest first, 25 threads a page (the shared pager, sd:16106), each thread's replies under it, the operator's own marked as sent. Mentions me
   (sd:11997) shows the newest messages that name the operator, by a name on Settings, dashboard.operator_mentions;
   it is read-only, so Mark read shows with it off.
-  The line under the heading links the newest Slack Daily Digest brief (sd:13441), marked new while unread.
-  Data: /api/messages (sd_db.messages.read, plus `digest` from sd_db.routine_briefs.rows), read when the page opens
-  and after Mark read.
-  Writes: Mark read posts /api/messages/read with the group's newest time; an older mark leaves the group as it is.
+  The line under the heading links each source's newest digest brief (sd:13441), marked new while unread.
+  Data: /api/messages (what each source's `messages` read answers), read when the page opens and after Mark read. With no
+  source on, or one that failed, the shell draws the state and reason the read gives.
+  Writes: Mark read posts /api/<source>/read with the group's newest time; an older mark leaves the group as it is.
 -->
 <html lang="en">
 <head>

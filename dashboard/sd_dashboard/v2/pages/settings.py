@@ -6,7 +6,7 @@ sweeps', the adversarial review's and the dashboard lists' setting rows, read an
 
 from __future__ import annotations
 
-from .. import github_routes
+from .. import fleet_routes, github_routes
 from . import Api, Page
 
 
@@ -67,6 +67,8 @@ PAGE = Page(
          Api("/api/settings/plugins", write=_plugins), Api("/api/settings/plugins/preview", read=_preview, query=True),
          Api("/api/settings/restart", write=_restart),
          Api("/api/settings/row", write=_set_row), Api("/api/settings/list", write=_set_list),
+         # Machine and repository reads no core page draws: the plugins' pages and Jobs do (sd:16361).
+         *fleet_routes.APIS,
          # sd:16363: the GitHub reads and writes no core page draws; this page hosts them, as it is always served.
          *github_routes.APIS),
 )

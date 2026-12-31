@@ -1101,12 +1101,12 @@ def _owner(key: str) -> dict:
     """`{"plugin": prefix}` for a row a plugin's page declares, which Settings shows on that plugin's view (sd:15772)."""
     from . import v2
 
-    page = next((p for p in v2.registry.PAGES[len(v2.CORE):] if any(entry.key == key for entry in p.settings)), None)
+    page = next((p for p in (*v2.registry.PAGES[len(v2.CORE):], *v2.registry.PARTS) if any(entry.key == key for entry in p.settings)), None)
     if page is None and (key in _github_keys() or OWNER_KEY.fullmatch(key)):
         # Stage 1 of GitHub as a plugin (operator 2026-12-24): these rows keep their core keys until the forge work
         # renames them, and sit on the plugin's view while it is installed.
         page = next((p for p in v2.registry.PAGES[len(v2.CORE):] if p.routes[0] == "/github"), None)
-    return {"plugin": page.routes[0].split("/")[1]} if page else {}
+    return {"plugin": page.prefix} if page else {}
 
 
 def _github_keys() -> set[str]:

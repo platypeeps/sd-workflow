@@ -62,7 +62,12 @@ window.TODAY_PINNED = [];
   // sd:16357: with the Decide plugin off no link goes to it.
   const DECIDE = !window.SHELL_PAGES || !!window.SHELL_PAGES.Decide;
   if (!DECIDE) document.getElementById('foot-decide').remove();
-  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+  // sd:16361: and the Machines plugin.
+  const MACHINES = !window.SHELL_PAGES || !!window.SHELL_PAGES.Machines;
+  if (!MACHINES) document.getElementById('foot-machines').remove();
+  // The Activity plugin's (sd:16359): off, nothing answers /api/activity, so the Timeline draws none of its lanes and reads none.
+  const ACTIVITY = !window.SHELL_PAGES || !!window.SHELL_PAGES.Activity;
+  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', MACHINES ? '/machines#view=sessions' : '', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
@@ -1368,7 +1373,7 @@ window.TODAY_PINNED = [];
   const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ...(BRIEFS ? [['briefs', 'Briefs', 58]] : []), ['live', 'Live', 74]];
   // The Activity kinds and their lanes, moved from Activity's Cadence view (sd:5064). A kind is unknown when every source
   // behind it failed to read: its lane is hatched with the reason, as unknown is not zero.
-  const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
+  const CORE_KINDS = !ACTIVITY ? [] : [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18;
   const SPAN = { '1h': 36e5, today: null, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', today: 'Today', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
@@ -1389,6 +1394,7 @@ window.TODAY_PINNED = [];
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
   function loadActivity() {
     const n = ++AV.n; AV.seen = true;
+    if (!ACTIVITY) return Promise.resolve();
     return shell.getJSON('/api/activity?range=7d').then(doc => { if (n === AV.n) { AV.doc = doc; AV.error = ''; } },
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }
@@ -1466,7 +1472,7 @@ window.TODAY_PINNED = [];
       .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
-      <li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
+      <li>${ACTIVITY ? html`<a href="/activity?area=all#view=timeline">Landed today</a>` : 'Landed today'}</li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
       <li><a href="/tasks?view=list&amp;due=week&amp;realm=all">Due this week</a></li><li><b>${K2.due_week}</b></li>
       <li><a href="/tasks?view=list&amp;status=blocked&amp;realm=all">Blocked</a></li><li><b>${K2.blocked}</b></li>`);

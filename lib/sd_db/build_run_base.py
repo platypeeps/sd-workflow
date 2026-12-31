@@ -235,9 +235,10 @@ and its `test` to the argv of a test for it that runs and passes at that head, o
 """
 
 #: What a ruling marked `carried` rules (ruling #138947 on sd:13852): the answer to a whole bundle's question,
-#: which each of its items carries into the build that holds it next (`build.carried_rulings`).
-CARRIED = """A carried ruling answered the question of a bundle an item of this build rode in before. The run asked it
-on that bundle's lead for every item of it, so part of it may rule another item's work: carry out only what
+#: which each of its items carries into the build that holds it next (`build.carried_rulings`), or to a question
+#: on a design one of them names (sd:16479).
+CARRIED = """A carried ruling answered the question of a bundle an item of this build rode in before, or one on a design an
+item of it names. The run asked it on its lead for every item it concerns, so part of it may rule another item's work: carry out only what
 rules the work of this build's items, and leave the rest to the build that holds that work.
 """
 

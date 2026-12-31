@@ -53,9 +53,10 @@ ADVICE = {"big": "Land what is reviewed now. Split what is left by area into sli
 #: The policy modes of a repository whose main reaches others: a person reviews its pull requests.
 TEAM = ("org", "external")
 
-#: Left out on purpose: `/stage`, `/park` and `/revive` queue Drive copies, `/experiment` goes to Notion, Settings
-#: and the repository settings write through `sd`'s own connection, Notes writes the vault, and
-#: the panel's controls (`request`) write the live `sd.preview` row.
+#: Left out on purpose: `/stage`, `/park` and `/revive` queue Drive copies, the Publishing and
+#: Experiments parts' own go to Drive and Notion, Settings and the repository settings write
+#: through `sd`'s own connection, Notes writes the vault, and the panel's controls (`request`)
+#: write the live `sd.preview` row.
 ROWS = (
     r"/api/items(/[1-9][0-9]*(/status|/notes|/cancel|/cancel-task)?)?",
     r"/api/notes/[1-9][0-9]*/(resolve|answer)",
@@ -65,7 +66,7 @@ ROWS = (
     r"/api/contributions/(acknowledge|dismiss|task|view)",
     r"/api/issues/(categories|view)",
     r"/api/(designs|documents)/view",
-    r"/api/((briefs|messages)/read|briefs/rule)",
+    r"/api/((briefs|slack)/read|briefs/rule)",
     r"/api/(snooze|triage/decline)",
 )
 

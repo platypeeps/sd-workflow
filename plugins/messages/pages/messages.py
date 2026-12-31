@@ -1,56 +1,59 @@
-"""Messages (sd:11382): the watchers' original messages, one group per watcher on a watch list, each with the summary
-the watcher keeps. Mark read posts /api/messages/read, the view store's `messages:<watcher>` row.
+"""Messages (sd:11382): the watchers' original messages, one group per watcher, each with the summary the watcher keeps.
 
-The page is the framework's (operator 2026-12-24, sd:15772), as the first built-in plugin (sd:16113). A plugin registers
-its message tracking with its `watchers` config key (`sd_db.messages.owners`); each group carries its `area`, the owning
-plugin's, else Personal, for the Area pick."""
+The page is the framework's (operator 2026-12-24, sd:15772), as the first built-in plugin (sd:16113). Each part that
+declares `messages` feeds it, as Slack does (sd:15850): this read joins their answers, and Mark read posts to the source's
+own `/api/<prefix>/read`. Each group carries its `source`, and its `area`, the owning plugin's, else Personal."""
 
 from __future__ import annotations
 
-from sd_dashboard.v2.pages import Api, Page, Setting
+from sd_dashboard.v2.pages import Api, Page
 
-#: The routine brief Messages links at its top (sd:13441): system's slack-daily-digest job files it daily.
-DIGEST = "Slack Daily Digest"
+
+def _rows(value) -> bool:
+    return isinstance(value, list) and all(isinstance(row, dict) for row in value)
+
+
+def _fault(doc) -> str:
+    """What the page could not draw of a source's answer, or ""."""
+    if not isinstance(doc, dict) or not _rows(doc.get("watchers")):
+        return "its answer has no list of watchers"
+    for group in doc["watchers"]:
+        if not (isinstance(group.get("watcher"), str) and type(group.get("unread")) is int
+                and all(_rows(group.get(key)) for key in ("messages", "mentioned", "attention", "recent"))):
+            return "a watcher of its answer has no name, no count or no list of messages"
+    mentions, digest = doc.get("mentions"), doc.get("digest")
+    if not (isinstance(doc.get("problems", []), list) and (digest is None or isinstance(digest, dict)) and (
+            mentions is None or isinstance(mentions, dict) and isinstance(mentions.get("problems"), list))):
+        return "its problems, mentions or digest are not in the form Messages reads"
+    return ""
 
 
 def _read(read):
     from sd_dashboard.places import owner_areas
-    from sd_db import messages, routine_briefs
+    from sd_dashboard.v2 import CORE
+    from sd_dashboard.v2 import pages as registry
 
-    newest = routine_briefs.rows(read.connection, series=DIGEST, limit=1)
-    digest = ({"item": newest[0]["id"], "date": newest[0]["brief"].get("day"), "new": newest[0]["new"]}
-              if newest else None)
-    doc, areas = messages.read(read.connection), owner_areas()  # the one rule Tickets reads too (sd:15863)
-    for group in doc["watchers"]:
-        group["area"] = areas.get(group["owner"], "personal")
-    return {**doc, "digest": digest}
-
-
-def _mark(payload, principal):
-    from sd_db import messages
-
-    if not isinstance(payload, dict) or set(payload) != {"watcher", "to"}:
-        raise ValueError("Expected {watcher, to}")
-
-    def write(connection):
+    feeds = [(page, page.messages) for page in (*registry.PAGES[len(CORE):], *registry.PARTS) if page.messages is not None]
+    areas = owner_areas()  # the one rule Tickets reads too (sd:15863)
+    watchers, sources, failed = [], [], []
+    for page, answer in feeds:
         try:
-            return messages.mark_read(connection, payload["watcher"], payload["to"])
-        except messages.MessageRefused as error:
-            raise ValueError(str(error)) from None
-
-    return write
-
-
-def _watchers(text):
-    from sd_db import messages
-
-    return messages.parse_watchers(text)[1]
-
-
-def _mentions(text):
-    from sd_db import messages
-
-    return messages.parse_mentions(text)[1]
+            doc = answer(read)
+            if fault := _fault(doc):
+                raise ValueError(fault)
+            groups = [{**group, "source": page.prefix, "area": areas.get(group.get("owner"), "personal")} for group in doc["watchers"]]
+        except Exception as error:  # noqa: BLE001 - one source's failure is said on the page and leaves the others
+            failed.append(f"{page.section}: {type(error).__name__}: {error}")
+            continue
+        watchers += groups
+        sources.append({"name": page.section, "problems": doc.get("problems", []),
+                        **{key: doc.get(key) for key in ("list", "mentions", "digest")}})
+    state, reason = "read", ""
+    if not feeds:
+        state, reason = "unset", "Nothing feeds Messages. Turn on Slack in Settings, under Plugins, then restart the dashboard."
+    elif failed:
+        state, reason = "partial" if sources else "down", "; ".join(failed)
+    return {"state": state, "reason": reason, "watchers": watchers, "sources": sources}
 
 
 PAGE = Page(
@@ -58,19 +61,5 @@ PAGE = Page(
     routes=("/messages",),
     html="messages.html",
     item="sd:11382",
-    api=(Api("/api/messages", _read), Api("/api/messages/read", write=_mark)),
-    # Their keys are the core rows' of before sd:16113, so a satellite on an older pack reads the same rows.
-    settings=(
-        # sd:11382: sd_db.messages reads the row; a plugin's own list is its watchers key (sd:15772).
-        Setting("dashboard.message_watchers",
-                "The framework's own watchers, whose messages Messages shows under Personal: "
-                "one watcher name per line, lower case and hyphens, # comments. A plugin lists "
-                "its own in its watchers key. sd reports messages add files only a listed watcher.",
-                lines=True, problems=_watchers),
-        # sd:11997: the page's read matches its names.
-        Setting("dashboard.operator_mentions",
-                "The names Messages' Mentions me filter matches: your Slack handle, "
-                "user id or display name, one per line, # comments, any case, whole words.",
-                lines=True, problems=_mentions),
-    ),
+    api=(Api("/api/messages", _read),),
 )
