@@ -1,6 +1,15 @@
 # Jobs
 
 Jobs is at `/jobs` (sd:15977): what runs on a schedule, and what each run said.
+It is a built-in plugin (sd:16360), in the pack's `plugins/jobs/`. Turned off in
+Settings, under Plugins, the page, its reads and its files answer 404, the
+sidebar has no Jobs entry, and no core page links it. The jobs still run and
+still file reports, which Today and an area page list with their commands: the
+Acknowledge, Reopen, Retry and Cancel routes are the core's, as are the scripts
+those pages share, `health.js` and `report-details.js`, and the
+`dashboard.report_families` setting. Fix on an expired login is then off, as its
+Sign in is on Schedules; `sd plugin add jobs` turns the page on again.
+
 Its views are Reports, which opens first, Schedules, Facets and Cadence. Each is drawn
 by its own script, which adds the views whose panel the document holds, reads
 when its view first shows, and leaves the address, the keys and Details to the
@@ -9,7 +18,7 @@ and the count in its head, so it reads when the page opens.
 
 ## Schedules
 
-`#view=jobs`, `health.js` over `GET /api/health/jobs`: the launchd calendar
+`#view=jobs`, `health.js` over `GET /api/jobs/schedules`: the launchd calendar
 jobs with Run now, Cancel, Show log and Print, and each job's last seven local
 days from its log; a job's Details link its reports. Under it, Credentials, the
 logins the jobs need. [Machines](machines.md) has the areas, the filters, Snooze
@@ -17,7 +26,7 @@ and Ignore, which this view shares.
 
 ## Facets
 
-`#view=facets` (sd:16400), `job-facets.js` over `GET /api/health/jobs`: a row
+`#view=facets` (sd:16400), `job-facets.js` over `GET /api/jobs/schedules`: a row
 per installed job and a column per facet a standing job should state. They are
 the ROCKETS seven (responsibility, operations and scope, cadence, key result,
 engagement, term, status), then failure handling, spend limits and proof.
@@ -63,7 +72,7 @@ Details with a line diff against the job's previous report. The seven-day
 cadence feeds the lamps and a report's Last 7 days; the ledger's head links
 Schedules. A family lamp filters the ledger. A `?job=`, `?status=`, `?fam=` or
 `?day=` link opens this view.
-`GET /api/reports`
+`GET /api/jobs`
 (`reports_screen.document`) gives the newest 200 reports v1 lists, the launchd
 jobs, and each job's runs per local day, read from its `cron-jobs.sh` log. A
 day the job's calendar leaves out is not scheduled. The families come from
@@ -76,7 +85,7 @@ Acknowledge posts v1's route with the report's revision. It is off while an
 open followup holds the report. Its Undo posts `/api/reports/<n>/reopen` with
 the revision the acknowledge answered; `reporting.reopen` moves the report back
 to the status it was acknowledged from (sd:2395). The page reads
-`/api/reports` through the shared reader, `read.js` (sd:2487). The filters are
+`/api/jobs` through the shared reader, `read.js` (sd:2487). The filters are
 Activity's bar (sd:5463): Status as a segment with its counts, Job and Day as
 picks, a lamp's family and the query as tokens, then Clear all; the count sits
 on the title line. The Job pick

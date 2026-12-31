@@ -1,6 +1,6 @@
 """Jobs > Facets (sd:16400): what each scheduled job states about itself, from its file to the page.
 
-The reads go through `fleet_routes.schedules`, as `/api/health/jobs` answers them; job-facets.js runs with health.js under
+The reads go through `jobs_page.schedules`, as `/api/jobs/schedules` answers them; job-facets.js runs with health.js under
 JavaScriptCore, as `test_v2_health` runs a page. Every job here is invented."""
 
 from __future__ import annotations
@@ -14,11 +14,10 @@ from unittest import mock
 
 import collectors
 import test_v2_health as health  # type: ignore[import-not-found]
-from sd_dashboard.v2 import fleet_routes
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 
-V2 = health.V2
-SCRIPT = V2 / "static" / "job-facets.js"
+V2, jobs_page = health.V2, health.jobs_page
+SCRIPT = health.JOBS / "static" / "job-facets.js"
 
 #: One invented job per case the view must tell apart.
 JOBS = {
@@ -44,7 +43,7 @@ class TheFacets(health.Collectors, ScreenCase):
     def schedules(self, files=JOBS, scheduled=True):
         """`files` as the page reads them, each with the JOB_SCHEDULE the runner asks for."""
         files = {name: f'JOB_SCHEDULE="0 7 * * *"\n{text}' if text and scheduled else text for name, text in files.items()}
-        return fleet_routes.schedules(self.connection, self.backend(files), NOW)
+        return jobs_page.schedules(self.connection, self.backend(files), NOW)
 
     def marks(self, facet, files=JOBS):
         return {job["name"]: (job["facets"][facet]["state"], job["facets"][facet]["short"], job["facets"][facet]["sub"]) for job in self.schedules(files)["jobs"]}
@@ -211,7 +210,7 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual((self.marks("scope", {"used": used})["used"], self.marks("spend", {"used": used})["used"]), (("ok", "1 tool", "AI command"), ("ok", "$5", "default")))
 
     def test_a_file_cut_short_is_not_read(self):
-        long = "# " + "x" * fleet_routes.JOB_FILE_BYTES + '\nJOB_COMMAND="true"\n'
+        long = "# " + "x" * jobs_page.JOB_FILE_BYTES + '\nJOB_COMMAND="true"\n'
         jobs = self.schedules({"long": long})["jobs"]
         self.assertEqual({facet["state"] for facet in jobs[0]["facets"].values()}, {"unknown"})
         self.assertIn("is larger than 64 KiB", jobs[0]["facets"]["scope"]["text"])

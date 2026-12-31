@@ -1,0 +1,162 @@
+"""Jobs (sd:15977), a built-in plugin (sd:16360): what runs on a schedule, and what it said. Four views: Schedules
+and Facets (sd:16400) read `/api/jobs/schedules`, Reports (sd:2121) `/api/jobs`, and Cadence `/api/briefs`, the Briefs plugin's.
+
+Its writes are the core's, as other pages post them too: Acknowledge, its Undo (sd:2395), Retry and Cancel stay in server.py's
+action_route, so each works with the page off. `sd reports acknowledge --all-clean` stays a CLI verb only: a clean run files
+no report."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+
+from sd_dashboard.v2.pages import Api, Page
+
+
+def _read(read):
+    from sd_dashboard import reports_screen
+    from sd_dashboard.places import placer, report_area
+
+    doc, area = reports_screen.document(read.connection, now=read.now, jobs=read.jobs), placer(read.connection)
+    for report in doc["reports"] or []:
+        report["area"] = report_area(area, report["job"], report["basis"])
+    return doc
+
+
+def _schedules(read) -> dict:
+    """The Jobs area of `health_screen`, with `schedules`, the launchd calendar jobs, or the reason they were not read."""
+    from sd_dashboard import health_screen
+    from sd_db import operations
+
+    # The schedules are read before the view gives its read slot back: they read the database (sd:11304).
+    found = schedules(read.connection, read.jobs or operations.LaunchdBackend(), read.now)
+    # The view gives its read slot back before it waits on a walker (sd:7898).
+    out = health_screen.part(read.connection, "jobs", now=read.now, release=read.release, fleet=read.fleet, ports=read.ports,
+                             services=read.services, served_commit=read.served_commit)
+    return {**out, "schedules": found}
+
+
+def schedules(connection, backend, now: str) -> dict:
+    """The launchd calendar jobs, as Management > Schedules read them until sd:11304, and each job's runs over the last
+    seven local days, as Reports' run cadence table drew them; each read that failed says why."""
+    from sd_dashboard import management_screen, reports_screen
+
+    try:
+        jobs = management_screen.scheduled_jobs(connection, backend)
+    except management_screen.FAILURES as failure:
+        return {"jobs": None, "error": str(failure) or "the jobs could not be read", "days": [], "cadence": None,
+                "cadence_error": "the jobs were not read"}
+    days = reports_screen.local_days(now)
+    dirs = getattr(backend, "jobs_dirs", None)
+    for job in jobs:
+        if dirs is not None:
+            job["routine"] = routine_of(connection, dirs, job.get("name") or "")
+        job.update(stated(dirs or [], job.get("name") or "", days[-1]))
+    try:
+        cadence, why = reports_screen.cadence(jobs, getattr(backend, "logs_dir", None), days), ""
+    except reports_screen.FAILURES as failure:
+        cadence, why = None, str(failure) or "the job logs could not be read"
+    return {"jobs": jobs, "error": "", "days": days, "cadence": cadence, "cadence_error": why}
+
+
+#: How a job's prompt names its routine (sd:11887): "a scheduled run of the '<name>' routine", the line every
+#: routine job's JOB_PROMPT carries. The name is a store title, as `sd store get sys.routine <name>` reads it.
+ROUTINE_NAMED = re.compile(r"the '([a-z0-9][a-z0-9_-]{0,99})' routine")
+#: How a job's command reads its routine, which wins over the intro: "sd store get sys.routine <name>". The name is the
+#: whole shell word, any store title; the row lookup refuses a name it does not hold (lead review round 4).
+ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
+#: The prefix `records.edit_row` gives the note that keeps a replaced body (sd:11253).
+OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
+#: A job file is a few lines; a larger one is not read, as half of one would state half its settings.
+JOB_FILE_BYTES = 64 * 1024
+
+
+def job_text(dirs, name: str) -> str:
+    """The text of the job file the scheduled run reads, the first of `dirs` that holds `<name>.job`; ValueError with the
+    reason for a file not found, not read or over JOB_FILE_BYTES."""
+    from pathlib import Path
+
+    path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
+    if path is None:
+        raise ValueError(f"no job file {name}.job in {', '.join(str(folder) for folder in dirs)}")
+    try:
+        with path.open("rb") as handle:
+            found = handle.read(JOB_FILE_BYTES + 1)
+    except OSError as failure:
+        raise ValueError(f"the job file {path} could not be read: {failure.strerror or failure}") from failure
+    if len(found) > JOB_FILE_BYTES:
+        raise ValueError(f"the job file {path} is larger than {JOB_FILE_BYTES // 1024} KiB")
+    return found.decode("utf-8", "replace")
+
+
+def stated(dirs, name: str, today: str) -> dict:
+    """What the job's file says (sd:16400): `about`, its comment lines as one, cut at 220 characters, `ai`, whether it runs
+    an agent, and `facets` (job_facets.py). A file not read gives "", None and each facet as unknown with the reason."""
+    from sd_dashboard import job_facets
+    from sd_db import job_file
+
+    try:
+        job = job_file.read(job_text(dirs, name))
+    except ValueError as failure:
+        return {"about": "", "ai": None, "facets": job_facets.unread(str(failure))}
+    ai, facets = job_facets.facets(job, today)
+    return {"about": job.about[:220], "ai": ai, "facets": facets}
+
+
+def routine_of(connection, dirs, name: str) -> dict | None:
+    """The sys.routine row a job's prompt names, for Schedules' routine panel (sd:11887), or None for a job whose
+    prompt names no routine.
+
+    The job's file is `job_text`'s. Its JOB_PROMPT line names the routine. A file not found or not read, or a named
+    routine with no row, is `error` with the reason, never None: a failed read is no answer. The row carries its body as stored, its stage and revision, and `history`, each body
+    an edit replaced (records.edit_row's Old body notes), newest first.
+    """
+    from sd_db import records
+    from sd_db.reads import item_notes
+    from sd_db.workflow import MissingItem, WorkflowError
+
+    try:
+        text = job_text(dirs, name)
+    except ValueError as failure:
+        return {"name": "", "error": str(failure)}
+    prompt = next((line for line in text.splitlines() if line.startswith("JOB_PROMPT=")), "")
+    found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))))
+    # Only a command that reads the store runs a routine row; an intro alone may front a job that reads a file.
+    if not reads:
+        return None
+    # The job runs the routine its command reads; the intro sentence only names it. Two names that disagree are no
+    # answer: Edit would write a routine the job may not run (lead review round 3).
+    named = sorted(set(reads) | ({found[1]} if found else set()))
+    if len(named) > 1:
+        return {"name": reads[0] if len(reads) == 1 else "",
+                "error": f"the job names {', '.join(repr(name) for name in named)}: its prompt's intro and the routine its "
+                         f"command reads must agree before Edit routine writes one"}
+    routine = named[0]
+    try:
+        row = records.get_row(connection, kind="routine", title=routine)
+        # Newest first; the library reads them (criterion 12: no SQL in the dashboard).
+        notes = sorted((note for note in item_notes(connection, row["id"]) if note["kind"] == "comment"),
+                       key=lambda note: note["id"], reverse=True)
+    except MissingItem as failure:
+        return {"name": routine, "error": f"{failure}: the job reads no row; add it with `sd store import sys.routine "
+                                          f"<folder>` or `sd store add sys.routine {routine} --body-file <file>`"}
+    except (WorkflowError, sqlite3.Error) as failure:
+        # A read that failed says so: the row may well be there (lead review of sd:11887).
+        return {"name": routine, "error": f"the routine could not be read: {failure}"}
+    history = []
+    for note in notes:
+        head = OLD_BODY.match(note["body"])
+        if head:
+            history.append({"at": note["timestamp"], "who": head[1], "body": note["body"][head.end():]})
+    return {"name": routine, "item": row["id"], "stage": row["stage"], "revision": row["revision"], "body": row["body"],
+            "history": history, "error": ""}
+
+
+PAGE = Page(
+    section="Jobs",
+    routes=("/jobs",),
+    html="jobs.html",
+    item="sd:15977",
+    api=(Api("/api/jobs", _read), Api("/api/jobs/schedules", _schedules)),
+    count="/api/jobs",
+)
