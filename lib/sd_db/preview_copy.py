@@ -37,10 +37,11 @@ def refresh_copy(roots: Sequence[Path | str], target: Path | str, *, report=None
                 expected = _check_restore(connection)
             finally:
                 connection.close()
+            # Before the check: a path past a missing folder names no file until the folder is there (sd:16585).
+            target.parent.mkdir(parents=True, exist_ok=True)
             # Last, as a link can change while the snapshot is read.
             if is_live(target):
                 raise BackupError(f"{target} is the live database; name the preview's own copy")
-            target.parent.mkdir(parents=True, exist_ok=True)
             _install_restore(candidate, target, expected)
         return target
 

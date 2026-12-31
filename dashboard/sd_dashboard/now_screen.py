@@ -1260,7 +1260,7 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id. The build rows
     hold how the newest run ended, by the builds it delivered when it skipped its lead. An earlier run has only its own
     outcome, as has one a later Drop or close cancelled: the run's own cancel writes its `detail` on the build (sd:16469).
-    One the lane failed ended at its builder's last beat. `kind` is `failed`, `blocked` or `cancelled`, else `landed` when a
+    One the lane failed ended at its last beat, its enqueue's. `kind` is `failed`, `blocked` or `cancelled`, else `landed` when a
     merge before the next run and a later build of the item (`_others`) delivered an item the run delivered, else `ended`.
     """
     from sd_db import activity_reads, build, build_lane, teammate

@@ -2036,6 +2036,14 @@ class Writes(Case):
                          "the run stays open for steps 7 and 8")
         self.assertFalse(build.enqueued(self.db, self.bundle["id"]), "enqueued once")
 
+    def test_enqueued_stamps_the_run_with_the_end_it_writes_on_its_builds(self):
+        """sd:16585: a requeue after a lane failure clears the build's end, and Today's ring then read the builder's last
+        beat, up to a beat earlier: the run's shown end moved."""
+        self.assertTrue(build.write(self.db, self.bundle["id"], step="enqueuing", heartbeat_at="2026-09-06T07:00:00+00:00"))
+        self.assertTrue(build.enqueued(self.db, self.bundle["id"]))
+        ended = {row["ended"] for row in self.db.execute("SELECT ended FROM build WHERE item IN (?, ?)", self.items)}
+        self.assertEqual({build.run(self.db, self.bundle["id"])["heartbeat_at"]}, ended)
+
     def skip(self, item, *, question=False):
         """Enqueue the bundle with `item` named in no `Closes:` trailer, the builder asking about it or not."""
         build.write(self.db, self.bundle["id"], step="enqueuing")
