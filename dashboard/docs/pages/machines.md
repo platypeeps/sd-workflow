@@ -64,7 +64,9 @@ with one column per repository and a table carrying the same cells; an unread
 repository shows no cell).
 
 Each view is its own read, `GET /api/health/<view>`, or
-`GET /api/machines/<view>` for this page's two (`health_screen.part`): Checkouts (Worktrees, Branches, Missing
+`GET /api/machines/<view>` for this page's two, and
+`GET /api/jobs/schedules` for Schedules, the Jobs plugin's (sd:16360)
+(`health_screen.part`): Checkouts (Worktrees, Branches, Missing
 checkouts), This machine (`machine`: Disk,
 Services, Ports, Containers, Doctor, AWS), Schedules (`jobs`: Credentials)
 and Services (`status`). This machine also draws `GET /api/machines/toolbox`, this Mac's

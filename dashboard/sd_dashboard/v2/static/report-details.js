@@ -1,4 +1,4 @@
-// A report's Details and commands (sd:5636): the one renderer for a reading of /api/reports's shape (reports_screen.document).
+// A report's Details and commands (sd:5636): the one renderer for a reading of /api/jobs's shape (reports_screen.document).
 // Reports draws it for its selected row, and the area pages' Reports views (places.js) draw it in their Details pane
 // from the same document, read for the place's jobs alone, so a report reads and acts the same on all three. It loads after
 // commands.js and before the page script.

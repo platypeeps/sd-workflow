@@ -1147,8 +1147,8 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
     SHOW = "showTimeline(); await flush(); drawn();"
     QUIET = "DOC0.builders.rows = []; DOC0.jobs_day.rows = []; AGENDA.rows = [];"
 
-    def dial(self, body="", plugin=True):
-        return self.run_page(body + self.SHOW, before=self.PLUGIN if plugin else "",
+    def dial(self, body="", plugin=True, before=""):
+        return self.run_page(body + self.SHOW, before=before + (self.PLUGIN if plugin else ""),
                              after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
 
     def titles(self, ring, kind):
@@ -1158,6 +1158,13 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         return [(when, re.sub(r"\s+", " ", what), label) for when, what, label in re.findall(
             r'<time>([^<]*)</time><span class="g[^"]*" aria-hidden="true">[^<]*</span><span class="what">([^<]*)</span>'
             r'<span class="band-l">([^<]*)</span>', html)]
+
+    def test_off_jobs_the_day_keeps_its_job_rows_and_links_none(self):
+        """sd:16360: with the Jobs plugin off a job's row on the day is no link, and the key names no page for the rest."""
+        side = self.dial(before="window.SHELL_PAGES = { Today: '/today' };\n")["side"]
+        self.assertIn(("18:00", "feed-sweep", "job"), self.rows(side))
+        self.assertIn("1 job that runs more often is not drawn", side)
+        self.assertNotIn("/jobs", side)
 
     def test_the_day_draws_three_bands_and_the_rows_hold_the_same_facts(self):
         out = self.dial()
@@ -1661,6 +1668,10 @@ REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });
         self.assertIn("<b>3</b> open", r["lamp"])
         self.assertEqual(r["type"], "item group")
         self.assertEqual(r["href"], "/jobs?job=pr-attention#view=reports")
+        # sd:16360: Open leads to Jobs' Reports for this group alone, so with that plugin off it is off and says why.
+        self.assertEqual(self.run_page("R.when = ['group:pr-attention', 'group:late'].map(group => REG.find(c => c.id === 'today.group.open').when({ group }));",
+                                       before="window.SHELL_PAGES = { Today: '/today' };\n")["R"]["when"],
+                         ["the Jobs plugin is off, and its Reports hold these", True])
 
     def test_a_refresh_keeps_the_selected_report_of_an_open_group(self):
         """sd:14715: newer reports pushed the selected one past the five an open group draws, so the refresh dropped
@@ -2049,13 +2060,17 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
         body = BAR + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
 const pick = id => ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id } } : null } });
 pick('dark:prs'); R.prs = ELS.details.html; pick('dark:jobs'); R.jobs = ELS.details.html;"""
-        out = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github' };\n")
+        out = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github', Jobs: '/jobs' };\n")
         self.assertIn('<p><a href="/github#view=pulls">Open Pull requests in GitHub</a></p>', out["R"]["prs"])
         self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', out["R"]["jobs"])
         bare = self.run_page(body)
         self.assertNotIn("Open Pull requests", bare["R"]["prs"])
         self.assertNotIn("/github", bare["R"]["prs"])
         self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', bare["R"]["jobs"])
+        # sd:16360: Jobs is a built-in plugin, so with it off that link goes too.
+        off = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github' };\n")["R"]["jobs"]
+        self.assertIn("jobs could not be read", off)
+        self.assertNotIn("/jobs", off)
 
     def test_details_link_a_repo_row_to_the_repos_page_only_where_that_page_is(self):
         """sd:15865: a repo row linked to /management ("Open Repos in Management"), which has no Repos view since Repos

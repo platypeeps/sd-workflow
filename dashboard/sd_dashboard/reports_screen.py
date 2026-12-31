@@ -6,9 +6,9 @@ for Today's Needs you (sd:8013).
 They were Operations > Resources until then.
 
 Since sd:2121 it also builds the documents behind the default UI's Reports
-page (`v2/jobs.html`, at `/jobs`); the page holds no rows:
+page (the built-in plugin `plugins/jobs/`, at `/jobs`, sd:16360); the page holds no rows:
 
-- `/api/reports` is `document`: the open reports, at most 200, and the newest 200
+- `/api/jobs` is `document`: the open reports, at most 200, and the newest 200
   reports `reporting.reports` gives v1 (sd:10432), each with its provenance, its body's last `BODY_CHARS`
   characters, the revision the acknowledge route checks and its open
   followups; the scheduled jobs `operations.inventory` gives Management; each
