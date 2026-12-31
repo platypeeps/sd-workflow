@@ -4195,6 +4195,34 @@ class Supervise(Case):
                                  (stands, stands))
                 self.assertEqual(self.sent(prompt), [])
 
+    def test_a_former_lead_built_alone_reads_its_bundles_answer_as_carried(self):
+        """Lane review of build/sd-5305: the run asks on its lead for the whole bundle, so its answer may rule the other
+        item's work. The bundle pressed again reads it as its own; the lead alone reads it as carried, once."""
+        for again, carried in ((1, True), (2, False)):
+            with self.subTest(items=again):
+                self.setUp()
+                self.closed_pair()
+                claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                      root=self.root / "worktrees")
+                assert claimed is not None
+                self.bundle = claimed
+                self.plan(claude=["asked"], sd_review=["clean"])
+                own = [add_note(self.db, item, "question", "Which?\nOption: A (Recommended)\nOption: B")
+                       for item in self.items[:2]]
+                self.assertEqual(self.supervisor().run()["outcome"], "done")
+                self.assertIn(build.NEEDS_ANSWER, self.latest()["detail"])
+                for note in own:
+                    resolve_note(self.db, note)
+                asked = add_note(self.db, self.items[0], "question",
+                                 f"Build run {claimed['id']}: Fix it?\nOption: Yes (Recommended)\nOption: No")
+                answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: Fix the second item")
+                resolve_note(self.db, asked)
+                build.queue(self.db, self.items[:again], who="operator", closed=True)
+                prompt = self.next_brief()
+                self.assertEqual(prompt.count(f"ruling #{answer}: "), 1)
+                self.assertEqual((f"carried ruling #{answer}: " in prompt, "A carried ruling answered" in prompt),
+                                 (carried, carried))
+
     def test_a_build_refused_for_a_reopened_dependency_keeps_its_finding(self):
         """Review of build/sd-5289, round 3: the claim refused the item's own build before it ran, whatever for."""
         self.items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")

@@ -640,7 +640,8 @@ class BuildSteps:
         # An item that left a bundle carries the answer to that bundle's question, which sits on its lead alone
         # (ruling #137151 on sd:13852). Left out by its note, not by its item: a former lead this bundle holds
         # has its answer before this build's window, so the read above passed it over (ruling #138947).
-        briefed = {note["id"] for note in own}
+        # One that only the item's own older window holds (sd:16549) may still be a bundle's: it stays carried.
+        briefed = {note["id"] for note in own if note["id"] in answers or inside(note)}
         # A cap answer on a lead outside this build (`older_cap_answers`) is carried too (pack sd:14933).
         apart = self.db.execute(
             f"SELECT id, item, body, timestamp FROM note WHERE id IN ({', '.join('?' for _ in answers)}) "
@@ -652,7 +653,7 @@ class BuildSteps:
         # carried ruling read as the one that replaces a newer decision on the member (round-cap ruling).
         ruled = "\n".join(f"- sd:{note['item']}, {'carried ' if note['id'] in carried else ''}ruling #{note['id']}: "
                           + note["body"].strip().replace("\n", "\n  ") + asked(note)
-                          for note in sorted([*own, *carried.values()], key=lambda note: note["id"]))
+                          for _id, note in sorted({note["id"]: note for note in [*own, *carried.values()]}.items()))
         if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
