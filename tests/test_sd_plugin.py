@@ -417,8 +417,8 @@ class RefusalTests(PluginFixture):
     def test_a_reserved_prefix_refuses(self) -> None:
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
-        # Class pass, next round: `sweep.<realm>.*` was the realm sweeps'; its rows stay for an older
-        # mail plugin (sd:16368).
+        # Class pass, next round: `sweep.<realm>.*` was the realm sweeps', and the mail plugin still
+        # reads such a row where its own key has none (sd:16368).
         # sd:15114: eight letters fit `refresh.*` and `display.*`, core rows too. `issues` and `skills` were too until
         # built-in plugins took them (sd:16363, sd:16356); their core rows are in CORE_SETTINGS.
         for reserved in ("sd", "se", "build", "sweep", "refresh", "display"):
