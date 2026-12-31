@@ -49,6 +49,7 @@ from sd_gate_run import (
     DESCRIPTION_LIMIT,
     WHOLE_OUTPUT,
     GateError,
+    Run,
     base_ref,
     check_in_worktree,
     gate_inputs,
@@ -84,7 +85,7 @@ class SlotRanOut(Exception):
 
 def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = None,
                database: pathlib.Path | None = None, slot_timeout: int | None = None,
-               at: str | None = None) -> dict[str, Any]:
+               at: str | None = None, run: Run | None = None) -> dict[str, Any]:
     """Run `sd-check` at `head`, or reuse its receipt, and post the result; `base` is the base branch.
 
     `at` is the commit to check in its place, a merge of `head` (sd:13039); the status still goes on `head`.
@@ -93,10 +94,11 @@ def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = No
     posted, since a gate that never ran is neither a pass nor a failure. Its message says what ran: a
     precheck runs before the wait, so the wait can run out after one passed. Without the bound the wait
     is `GATE_SLOT_SECONDS` and a wait that ran out still posts `failure`, as before.
+    `run` is `check_in_worktree`'s, for a caller that must be able to end the check.
     """
     inputs = gate_inputs(root, at or head)
     # The merge gate only reads prepare's receipt; its own pass records none (sd:2041).
-    result = merge_gate_run(root, at or head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS)
+    result = merge_gate_run(root, at or head, base, database, slot_timeout or sd_lib.GATE_SLOT_SECONDS, run)
     if slot_timeout and sd_lib.slot_ran_out(result):
         # The row's status is read, not its presence: only a row that says pass is said to have passed.
         precheck = (result.get("report") or {}).get("precheck")
@@ -109,11 +111,11 @@ def local_gate(api: Any, root: pathlib.Path, head: str, *, base: str | None = No
 
 
 def merge_gate_run(root: pathlib.Path, head: str, base: str | None, database: pathlib.Path | None,
-                   slot_timeout: int = sd_lib.GATE_SLOT_SECONDS) -> dict[str, Any]:
+                   slot_timeout: int = sd_lib.GATE_SLOT_SECONDS, run: Run | None = None) -> dict[str, Any]:
     """The merge gate's `check_in_worktree`: it reads receipts and records none."""
     try:
         return check_in_worktree(root, head, base=base_ref(base), database=database, record=False,
-                                 slot_timeout=slot_timeout)  # sd:2611: queue apart
+                                 slot_timeout=slot_timeout, run=run)  # sd:2611: queue apart
     except GateError as error:
         raise Refusal(str(error), code="command_failed", boundary="runtime", state="retryable_failure",
                       next_action="Inspect the command error, resolve its cause, then retry.") from None

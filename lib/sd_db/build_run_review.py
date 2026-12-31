@@ -497,7 +497,7 @@ class ReviewSteps:
                 return pair
             if start in ("claimed", None):  # a row with no start step reads as fresh: fail closed
                 break
-            if earlier and outcome != build.RATE_LIMITED:
+            if earlier and outcome not in build.QUEUED_AGAIN:
                 break  # its reports may be in the archive: a run before it reviewed an older round
         return self.out("review"), self.out("prior")
 

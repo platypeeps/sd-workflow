@@ -123,7 +123,7 @@ class Heart:
             if self.connection is None:
                 self.connection = self.connect()
             row = build.run(self.connection, self.ident)
-            if row["cancel_requested"] and row["step"] in build.CANCELLABLE:
+            if row["cancel_requested"] and row["step"] in build.STOPPABLE:
                 # The main thread's beat ends the group here; a thread that beat on would keep a cancelled run
                 # fresh while its supervisor stalls. No beat: the run goes stale and the reap ends it.
                 self.once(pgid, "cancel", f"build run {self.ident}: a cancel is requested; the thread beats no more")

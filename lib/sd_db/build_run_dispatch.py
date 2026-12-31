@@ -418,12 +418,12 @@ def _released(connection, path: Path) -> bool:
     rows = connection.execute(ended + "build = ?", (lead,)) if lead is not None \
         else connection.execute(ended + "id = ?", (ident,))
     released = [row[0] for row in rows]
-    # A usage limit releases its run and queues the bundle again: the resume reads these files locally
+    # A usage limit or the stop releases its run and queues the bundle again: the resume reads these files locally
     # (`Supervisor.round_blockers`, the body), so they wait while the last run is that one (review of build/sd-1557).
     if lead is not None and released:
         last = connection.execute("SELECT outcome FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                                   (lead,)).fetchone()
-        if last is not None and last[0] == build.RATE_LIMITED:
+        if last is not None and last[0] in build.QUEUED_AGAIN:
             return False
         # A failed or skipped lane entry hands the bundle back: `lane enqueue --build` and Fix read its title and
         # body, so they wait while its lead item is open (sd:12643); the merge or a cancel lets them go.
@@ -457,8 +457,9 @@ def archive(connection, local: Path, bulk: Path, *, settle: float = ARCHIVE_SETT
     """Move each file of an ended run from `local` to the same place under `bulk`; the new paths.
 
     `sd-<build>.title`, `.body.md` and `.blockers.json` move once every run of that build ended and was
-    released and its last did not end at a usage limit, which resumes on them, as do a run's `.review.out` and
-    `.prior.out`, which a resumed run of the build verifies (pack sd:10236); the rest once the run their name starts with was: an outcome alone leaves a blocked or abandoned run's
+    released and its last did not end at a usage limit or the stop, which resumes on them, as do a run's
+    `.review.out` and `.prior.out`, which a resumed run of the build verifies (pack sd:10236); the rest once the
+    run their name starts with was: an outcome alone leaves a blocked or abandoned run's
     groups alive until the reap releases it, and they may still write. A file no run owns, one written in the
     last `settle` seconds or one whose copy fails stays for a later tick.
 

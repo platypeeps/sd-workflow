@@ -8,7 +8,8 @@ of it and stops. The parent then removes the folder.
 The child does not use `server.main`, so it loads no plugin, asks no model and resumes no command. `refused` is what
 keeps a press inside the folder: the one POST door (`server.Dashboard._post`) asks it about every request. `reads` is
 what keeps this machine off the pages: the GET door asks it, and the reads it lets through take `fleet` and `MACHINE`
-in place of the fleet child, the gate slots, the load and the installed `sd-ship`.
+in place of the fleet child, the gate slots, the load and the installed `sd-ship`. `sample_walk` is the one thing here that
+starts commands: it takes one sample task to its merge.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from . import sample_walk
+
 #: What the child gets of the caller's environment. No `XDG_*`, `SD_*` or `REPO_ROOT`: one may name the real database.
 PASSED = ("PATH", "LANG", "TERM", "TMPDIR")
 #: The names that can point a store away from HOME; the child refuses to start with one set.
@@ -35,7 +38,7 @@ LABEL_PREFIX = "local.sd-sample"
 STOP_SECONDS = 10
 
 #: The writes a visitor may press, each to the sample's own database. A route that is not here is refused, a new one too.
-ALLOWED = re.compile(r"/api/(?:items(?:/[1-9][0-9]{0,18}(?:/status|/notes)?)?|notes/[1-9][0-9]{0,18}/resolve|snooze)")
+ALLOWED = re.compile(r"/api/(?:items(?:/[1-9][0-9]{0,18}(?:/status|/notes)?)?|notes/[1-9][0-9]{0,18}/resolve|snooze|sample/walk)")
 OFF = "Sample data: this control is off. Install sd to use it."
 
 #: The reads that answer from the sample's own database and folder. Any other is refused, a new one too: Machines, for one,
@@ -44,7 +47,7 @@ READS = re.compile(
     r"/api/(?:now|queue(?:/builds|/runner)?|tasks(?:/[1-9][0-9]{0,18}|/sweep/status)?|items/[1-9][0-9]{0,18}/capture-context"
     r"|capture-repos|palette|messages"
     r"|documents|designs|usage(?:/strip)?"
-    r"|contributions(?:/page)?|shadow/state|today/github|github/(?:dependabot|tracked)|settings|help)")
+    r"|contributions(?:/page)?|shadow/state|today/github|github/(?:dependabot|tracked)|settings|help|sample/walk)")
 OFF_PAGE = "Sample data: this page is off. It would show your machine or its files. Install sd to use it."
 #: What Help shows for a value it reads from this machine.
 OFF_VALUE = "off in a sample"
@@ -55,7 +58,7 @@ MACHINE = {
     "retry": lambda: {"retry": False, "requeue": False, "requeue_off": OFF},
 }
 
-REPOS = ("garden-planner", "recipe-box")
+REPOS = ("garden-planner", sample_walk.REPO)
 #: Title, priority, days until due (None: no date), repository, the statuses it moves through, its notes.
 ROWS = (
     ("Renew the certificate of the example site", 1, -2, 0, (), ()),
@@ -66,7 +69,7 @@ ROWS = (
     ("Import recipes from a text file", 2, None, 1, ("in_progress",),
      ("The parser reads titles and steps.", "Next: amounts such as 1 1/2 cups.")),
     ("Check the new search on a phone", 2, 0, 1, (), ()),
-    ("Print a shopping list for one week", 3, 4, 1, (), ()),
+    (sample_walk.TITLE, 3, 4, 1, (), ()),
     ("Draw the beds to scale", 3, 6, 0, (), ()),
     ("Sort the plants by month", 3, None, 0, ("in_progress", "done"), ("Shipped. The list opens on this month.",)),
 )
@@ -96,8 +99,10 @@ def fleet(area: str) -> dict:
             "counts": {"worktrees": 0, "processes": 0}}
 
 
-def seed(connection, home: Path) -> None:
-    """The sample rows, through the calls the dashboard's own controls use, so a schema change breaks a test."""
+def seed(connection, home: Path) -> int:
+    """The sample rows, through the calls the dashboard's own controls use, so a schema change breaks a test.
+
+    The number of the row that `sample_walk` moves is the answer."""
     from sd_db import repos, workflow
 
     checkouts = []
@@ -106,15 +111,18 @@ def seed(connection, home: Path) -> None:
         subprocess.run(["git", "init", "--quiet", "-b", "main", str(folder)], check=True, stdin=subprocess.DEVNULL, timeout=60)
         checkouts.append(repos.add(connection, folder))
     connection.commit()
+    walked = 0
     today = datetime.now(UTC).date()  # the day Today's Needs you counts from
     for title, priority, days, repo, statuses, notes in ROWS:
         due = None if days is None else (today + timedelta(days=days)).isoformat()
         item = workflow.capture_task(connection, title=title, priority=priority, due=due, repo=checkouts[repo],
                                      who="sample")["item"]["id"]
+        walked = item if title == sample_walk.TITLE else walked
         for note in notes:
             workflow.add_item_note(connection, item, body=note, who="sample")
         for status in statuses:
             workflow.change_status(connection, item, status, who="sample")
+    return walked
 
 
 def child() -> int:
@@ -135,7 +143,7 @@ def child() -> int:
         database = initialise().path
         connection = sd_db.connect(database)
         try:
-            seed(connection, home)
+            walk = sample_walk.current = sample_walk.Walk(connection, home, seed(connection, home))
         finally:
             connection.close()
         served = server.build(database, port=0, sample=True)
@@ -145,6 +153,7 @@ def child() -> int:
 
     def end() -> None:
         sys.stdin.buffer.read()
+        walk.stop()
         served.shutdown()
 
     threading.Thread(target=end, daemon=True, name="sd-sample-end").start()
