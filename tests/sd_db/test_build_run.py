@@ -75,7 +75,7 @@ from sd_db.writes import add_note, create_item, record_state, resolve_note, upse
 from .. import git_template
 from . import support
 from .test_build import Probe as GoneProbe
-from .test_build import held_status
+from .test_build import held_status, later
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
@@ -10940,6 +10940,28 @@ class Tick(Case):
         build.queue(self.db, [other], who="operator")
         self.assertEqual(self.tick(probe=gone)["claimed"], self.spawned)
         self.assertEqual(len(self.spawned), 1)
+
+    def test_a_launch_that_fails_under_the_run_limit_is_a_loss_and_frees_its_room(self):
+        """sd:16528 review: the stamp that counts a run from its start kept one no supervisor took up young for
+        ever, so the reap read no loss, each tick spawned it again, and it held its room in the limit."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        start = build.clock()
+        [first] = self.tick(probe=gone)["claimed"]
+        self.assertTrue(build.limit_said(self.db), "a start on its way counts")
+        with patch_family(build, "clock", return_value=later(start, build.STALE_SECONDS - 60)):
+            self.assertEqual(self.tick(probe=gone)["reaped"], [], "a launch may take a tick or two")
+        lost = []
+        for count in (1, 2, 3):  # the claim, its retry, and that one's: a loss at each step is retried once
+            with patch_family(build, "clock", return_value=later(start, count * (build.STALE_SECONDS + 60))):
+                lost += self.tick(probe=gone)["reaped"]
+            self.assertEqual(bool(build.limit_said(self.db)), bool(lost[-1]["retry"]), "only its retry takes its room")
+        self.assertEqual([row["run"] for row in lost], [first, lost[0]["retry"], lost[1]["retry"]])
+        self.assertIsNone(lost[2]["retry"])
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?", (item,)).fetchone()[0], "blocked")
+        self.assertEqual(build.limit_said(self.db), "", "a builder that never started holds no room")
 
     def test_a_run_limit_lowered_below_what_runs_ends_nothing(self):
         """sd:16528: running builders finish; only the next start waits."""

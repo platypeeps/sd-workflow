@@ -178,7 +178,9 @@ def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
     have left the lane's door, or been claimed, since the press (sd:16550).
 
     Under a limit `created_at` of each unstarted run moves too, held or about to spawn, as the limit counts a run
-    from its start; and one with a cancel is held, as its supervisor would only end it, and count."""
+    from its start; and one with a cancel is held, as its supervisor would only end it, and count. The reap ages a
+    run with no beat by `created_at`, so one about to spawn keeps the old value as its beat: a launch that fails
+    is still a loss, which counts for nothing."""
     from . import draft  # noqa: PLC0415 -- it imports `build`
     if stop_said(connection) is None and _runs_of_day(connection) is None:
         return set()
@@ -197,7 +199,8 @@ def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
         connection.executemany(f"UPDATE runner_run SET heartbeat_at = ?, updated_at = ? {still}",
                                [(stamp, stamp, row["id"]) for row in held])
         if found:
-            connection.executemany(f"UPDATE runner_run SET created_at = ? {still}", [(stamp, row["id"]) for row in unstarted])
+            connection.executemany(f"UPDATE runner_run SET heartbeat_at = COALESCE(heartbeat_at, created_at), created_at = ? {still}",
+                                   [(stamp, row["id"]) for row in unstarted])
         return {row["id"] for row in held}
 
 
