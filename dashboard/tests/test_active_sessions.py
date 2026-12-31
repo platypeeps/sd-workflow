@@ -721,6 +721,14 @@ class TodayDraws(ScreenCase):
         unread = self.stopped({"stop": {**stop, "running": None, "unread": "database is locked"}})["R"]["stop"]
         self.assertTrue(unread.endswith(" What still runs was not read: database is locked."), unread)
 
+    def test_the_run_limit_is_named_while_it_holds_new_builds(self):
+        """sd:16528: the line names the limit, and gives way to the stop, which holds more."""
+        out = self.stopped({"limit": "new builder runs wait: the limit of 2 <b>"})["R"]
+        self.assertEqual((out["hidden"], out["stop"]), (False, "▲ New builder runs wait: the limit of 2 &lt;b&gt;."))
+        stop = {"since": NOW, "by": "operator", "reason": "fixture", "running": [], "unread": ""}
+        self.assertIn("Every build is stopped", self.stopped({"limit": "new builder runs wait", "stop": stop})["R"]["stop"])
+        self.assertTrue(self.stopped({"limit": ""})["R"]["hidden"])
+
     def test_a_paused_repo_with_no_row_shown_keeps_its_resume_control(self):
         """sd:11820 lane review: a paused repository whose work ended (no row) or whose rows the Show filters
         hide (gamma's one suggested item) keeps its repo row, so Resume builds stays on the Queue."""

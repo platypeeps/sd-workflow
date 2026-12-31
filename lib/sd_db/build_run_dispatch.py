@@ -293,7 +293,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     # The beat carries why this tick claims nothing: the hub reads a satellite's beat as one that would claim a
     # press only when `why` is empty (`build.dispatcher_refusal`, review round 4).
     why = why or build.unread(load, load_cap, interactive) or (
-        build.RESTORING if build.restoration_pending(connection) else "") or build.rate_hold(connection)
+        build.RESTORING if build.restoration_pending(connection) else "") or (
+        build.rate_hold(connection) or build.limit_said(connection))
     record_state(connection, "heartbeat", key=HEARTBEAT if hub else f"{HEARTBEAT}@{build.this_host()}",
                  body={"pid": os.getpid(), "owner": owner, "why": why, "build": remote.build_digest(),
                        "load": build.over_load(load, load_cap) if not build.unread(load, load_cap, []) else ""})

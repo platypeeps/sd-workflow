@@ -75,7 +75,7 @@ from sd_db.writes import add_note, create_item, record_state, resolve_note, upse
 from .. import git_template
 from . import support
 from .test_build import Probe as GoneProbe
-from .test_build import held_status
+from .test_build import held_status, later
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
@@ -739,6 +739,28 @@ def fixture_repository(directory: Path) -> None:
     Eight git children a test, about a tenth of an average case here (pack sd:14249).
     """
     support.repository(directory / "fixture", bare=directory / "origin.git")
+
+
+@contextlib.contextmanager
+def stop_at_fix(db):
+    """`sd builds pickup stop --now` pressed as a fix is due, before it enters its step."""
+    real = build_run.Supervisor.fix
+
+    def fix(supervisor, *args, **kwargs):
+        build.set_paused(db, build.EVERY, True, by="operator", reason="fixture stop", now=True)
+        return real(supervisor, *args, **kwargs)
+
+    with mock.patch.object(build_run.Supervisor, "fix", fix):
+        yield
+
+
+def resume_stopped(case):
+    """Resume after `stop_at_fix`: the build's next run, claimed."""
+    build.set_paused(case.db, build.EVERY, False, by="operator", reason="fixture")
+    again = build.claim(case.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                        root=case.root / "worktrees")
+    assert again is not None
+    return again
 
 
 class Case(unittest.TestCase):
@@ -6816,6 +6838,24 @@ class Supervise(Case):
         self.assertIn("- work.txt:1 a blocker", fix[fix.index("-p") + 1])
         self.assertEqual(build.run(self.db, again["id"])["review_round"], 1, "the resumed fix charged no round")
 
+    def test_a_stop_before_a_fix_starts_resumes_that_fix_without_a_round(self):
+        """sd:16563: a stop between the round's count and the fix left the step at `reviewing`, so Resume reviewed
+        the unfixed head again and charged the same blockers a second round."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        with stop_at_fix(self.db):
+            self.assertEqual(self.supervisor().run()["outcome"], build.STOPPED)
+        self.assertEqual((self.latest()["step"], self.latest()["review_round"]), ("fixing", 1))
+        self.assertEqual(len(self.calls("claude")), 1, "the stop came before the fix's child")
+        again = resume_stopped(self)
+        self.assertEqual((again["step"], again["review_round"]), ("fixing", 1))
+        self.assertEqual(self.supervisor(again["id"]).run().get("step"), "enqueued")
+        fix = [call["argv"] for call in self.calls("claude")][-1]
+        self.assertIn("- work.txt:1 a blocker", fix[fix.index("-p") + 1])
+        self.assertEqual(len(self.calls("sd-review")), 2, "the unfixed head was reviewed again")
+        self.assertEqual(self.latest()["review_round"], 1, "the resumed fix charged a round")
+
     def resume_limited(self):
         """The claim after the builder's usage limit resets: the build again, at its `fixing` step."""
         reset = int((self.plans / "reset.txt").read_text())
@@ -10102,6 +10142,32 @@ class ItemCap(Case):
         self.assertEqual(len(self.calls("claude")), 1)
         self.assertEqual(len(self.questions()), 1)
 
+    def test_the_cap_holds_on_a_resume_after_the_count(self):
+        """sd:16563: a supervisor lost after the round's count, before the cap was read, with a stop asked: the
+        resumed run is at `fixing`, and it still asks the lead instead of starting a fix past the cap."""
+        self.runs_before(2, 1)
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+
+        real = build_run.Supervisor.item_rounds
+
+        def killed(supervisor: Any) -> Any:
+            if not supervisor.fresh()["review_round"]:  # the review's own read, before the count
+                return real(supervisor)
+            build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop", now=True)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(build_run.Supervisor, "item_rounds", killed), self.assertRaises(KeyboardInterrupt):
+            self.supervisor().run()
+        noted = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
+                                (self.items[0], len(build.ROUND_BLOCKERS), build.ROUND_BLOCKERS)).fetchone()[0]
+        self.assertEqual(noted, 1, "the round's note lands with its count")
+        build.end(self.db, self.bundle["id"], "interrupted", "fixture reap")
+        again = resume_stopped(self)
+        self.assertEqual((again["step"], again["review_round"]), ("fixing", 1))
+        self.assertEqual(self.supervisor(again["id"]).run()["outcome"], "blocked")
+        self.assertEqual(len(self.calls("claude")), 1, "no fix round past the cap")
+        self.assertEqual(len(self.questions()), 1)
+
     def test_a_fault_reading_the_rounds_starts_no_fix(self):
         """An unread count is no count under the cap: the read is asked again, and the run still asks."""
         self.runs_before(2, 1)
@@ -10982,6 +11048,90 @@ class Tick(Case):
         self.assertEqual((held["item"], held["started"]), (item, False))
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
         self.assertEqual((self.tick(probe=gone)["spawned"], self.spawned), ([reaped["retry"]], [reaped["retry"]]))
+
+    def test_the_run_limit_holds_a_lost_builds_retry_until_the_window_has_room(self):
+        """sd:16528: the retry a loss opens passes no claim, so it needs the hold of the stop. Held, it is no second
+        loss, it goes before a queued build, and it counts from its start, or the next runs came a hold too early."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        build.queue(self.db, [other], who="operator")
+        self.spawned.clear()
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old, now = "2020-01-01T00:00:00+00:00", datetime.fromisoformat(writes.now())
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", ((now - timedelta(hours=1)).isoformat(), first))
+        for _ in range(3):  # each tick after a wait the reap would read as a lost supervisor
+            self.db.execute("UPDATE runner_run SET created_at = ?, heartbeat_at = ? WHERE id = ?", (old, old, reaped["retry"]))
+            self.db.commit()
+            again = self.tick(probe=gone)
+            self.assertEqual((again["reaped"], again["claimed"], self.spawned), ([], [], []))
+            self.assertIn("new builder runs wait: the limit of 1 in 24 hours", again["why"])
+            said = build.limit_said(self.db)  # the Queue's read: the held retry goes first, once the lost run ages out
+            self.assertTrue(said.endswith(f"not before {(now + timedelta(hours=23)).isoformat()}"), said)
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id IN (?, ?)", (old, first, reaped["retry"]))
+        self.db.commit()
+        self.assertEqual((self.tick(probe=gone)["claimed"], self.spawned), ([], [reaped["retry"]]))
+        self.assertGreater(build.run(self.db, reaped["retry"])["created_at"], old, "it counts from its start, not its last wait")
+
+    def test_a_retry_cancelled_before_it_starts_takes_no_room_under_the_run_limit(self):
+        """sd:16528 review: it started no builder, yet it counted for 24 hours: spawned to end itself, or reaped."""
+        item, other = (create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready") for _ in "ab")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        old = "2020-01-01T00:00:00+00:00"
+        self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (old, first))
+        self.db.execute("UPDATE runner_run SET cancel_requested = 'cancelled by operator' WHERE id = ?", (reaped["retry"],))
+        self.db.commit()
+        self.assertEqual(build.limit_said(self.db), "")
+        self.spawned.clear()
+        self.assertEqual((self.tick(probe=gone)["reaped"], self.spawned), ([], []))
+        self.db.execute("UPDATE runner_run SET heartbeat_at = ? WHERE id = ?", (old, reaped["retry"]))
+        self.db.commit()
+        self.assertEqual([row["outcome"] for row in self.tick(probe=gone)["reaped"]], ["cancelled"])
+        self.assertEqual(build.limit_said(self.db), "")
+        build.queue(self.db, [other], who="operator")
+        self.assertEqual(self.tick(probe=gone)["claimed"], self.spawned)
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_launch_that_fails_under_the_run_limit_is_a_loss_and_frees_its_room(self):
+        """sd:16528 review: the stamp that counts a run from its start kept one no supervisor took up young for
+        ever, so the reap read no loss, each tick spawned it again, and it held its room in the limit."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        start = build.clock()
+        [first] = self.tick(probe=gone)["claimed"]
+        self.assertTrue(build.limit_said(self.db), "a start on its way counts")
+        with patch_family(build, "clock", return_value=later(start, build.STALE_SECONDS - 60)):
+            self.assertEqual(self.tick(probe=gone)["reaped"], [], "a launch may take a tick or two")
+        lost = []
+        for count in (1, 2, 3):  # the claim, its retry, and that one's: a loss at each step is retried once
+            with patch_family(build, "clock", return_value=later(start, count * (build.STALE_SECONDS + 60))):
+                lost += self.tick(probe=gone)["reaped"]
+            self.assertEqual(bool(build.limit_said(self.db)), bool(lost[-1]["retry"]), "only its retry takes its room")
+        self.assertEqual([row["run"] for row in lost], [first, lost[0]["retry"], lost[1]["retry"]])
+        self.assertIsNone(lost[2]["retry"])
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?", (item,)).fetchone()[0], "blocked")
+        self.assertEqual(build.limit_said(self.db), "", "a builder that never started holds no room")
+
+    def test_a_run_limit_lowered_below_what_runs_ends_nothing(self):
+        """sd:16528: running builders finish; only the next start waits."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start=build.Probe.started(os.getpid()))
+        writes.set_setting(self.db, "sd.run_limit", "1")
+        self.assertEqual(self.tick()["reaped"], [])
+        run = build.run(self.db, first)
+        self.assertEqual((run["outcome"], run["cancel_requested"], run["released_at"]), (None, None, None))
 
     def test_a_stop_now_reaches_a_run_the_press_could_not_see(self):
         """sd:16550: a run claimed as the stop was pressed is marked at the next tick; one no supervisor took up is
@@ -15391,10 +15541,45 @@ class HubFaults(Case):
         self.assertEqual((len(faults), ended.get("step")), (1, "enqueued"), ended)
         self.assertEqual(self.precheck_fixes(), 2)
 
+    def test_a_replay_after_the_count_never_goes_back_to_the_review(self):
+        """sd:16563: a hub fault after the round's count re-walked the review step, which wrote `reviewing` over
+        `fixing`: a stop then left the round counted at `reviewing`, and Resume charged it again."""
+        self.plan(claude=["pass"], sd_review=["blocking"])
+        real = reads.review_costs
+        fired: list[int] = []
+
+        def faulty(*args, **kwargs):
+            if (self.row()["review_round"] or 0) and not fired:
+                fired.append(1)
+                raise self.UNREACHABLE
+            return real(*args, **kwargs)
+
+        with mock.patch.object(reads, "review_costs", faulty), stop_at_fix(self.db):
+            ended = self.supervisor().run()
+        self.assertEqual((fired, ended["outcome"]), ([1], build.STOPPED))
+        self.assertEqual((self.row()["step"], self.row()["review_round"]), ("fixing", 1))
+
+    def test_a_count_whose_answer_was_lost_never_goes_back_to_the_review(self):
+        """sd:16563: the count committed but its answer was lost: the walk reads `fixing` and goes on to the fix."""
+        self.plan(claude=["pass"], sd_review=["blocking"])
+        real, fired = build_run.Supervisor.count_round, []
+
+        def lost(supervisor):
+            real(supervisor)
+            fired.append(1)
+            raise remote.UnknownOutcome("r" * 26, "lost")
+
+        supervisor = self.supervisor()
+        supervisor.db.outcome = mock.Mock(return_value="recorded")
+        with mock.patch.object(build_run.Supervisor, "count_round", lost), stop_at_fix(self.db):
+            ended = supervisor.run()
+        self.assertEqual((fired, ended["outcome"]), ([1], build.STOPPED))
+        self.assertEqual((self.row()["step"], self.row()["review_round"]), ("fixing", 1))
+
     def test_a_replayed_review_counts_one_round_and_keeps_its_blockers(self):
         """A fault after the round's write re-walked the held review: one review counted as two."""
         self.plan(claude=["pass", "pass"], sd_review=["blocking", "clean"])
-        patch, fired = self.faults_once("write", self.UNREACHABLE, fields=("step",),
+        patch, fired = self.faults_once("write", self.UNREACHABLE, fields=("step",), after=1,
                                         where=lambda fields: fields.get("step") == "fixing")
         with patch:
             ended = self.supervisor().run()
