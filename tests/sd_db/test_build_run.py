@@ -13562,6 +13562,53 @@ class Sweep(Case):
         self.assertEqual(build_run.sweep(self.db), [str(work)])
         self.assertFalse(work.exists())
 
+    def test_a_declared_folder_goes_whatever_its_file_names_hold(self):
+        """sd:16738: git quotes a name with a space, a quote or a control character on a status line, and a quoted
+        name read as undeclared, so one such file under a declared folder kept the tree."""
+        work = self.blocked()
+        self.done()
+        exclude(work, ".venv-check/\nmy reports/\nmine/\n")
+        odd = ("script (dev).tmpl", 'a"b', "a\tb", "a\\b", "a\nb")
+        for folder in (".venv-check", "my reports", "mine"):
+            (work / folder).mkdir()
+            for name in odd:
+                (work / folder / name).write_text("x\n")
+        self.generated(".venv-check/", "my reports/*")
+        self.assertEqual(build_run.sweep(self.db), [], "mine/ is not declared")
+        kept = build_run.kept_files(("git",), str(work), generated=(".venv-check/", "my reports/*"))
+        self.assertEqual(sorted(kept.split("\n")), sorted(
+            ["!! mine/script (dev).tmpl", '!! mine/a"b', "!! mine/a\\x09b", "!! mine/a\\b", "!! mine/a\\x0ab"]),
+            "each kept name is one line, with no raw control character")
+        shutil.rmtree(work / "mine")
+        self.assertEqual(build_run.sweep(self.db), [str(work)])
+        self.assertFalse(work.exists())
+
+    def test_a_carriage_return_in_a_name_is_read_as_git_gave_it(self):
+        """Review of build/sd-5429: a text-mode read turned "\\r\\n" in a name into "\\n", one character, so `a?b`
+        declared a file it does not name and the sweep deleted it."""
+        work = self.blocked()
+        self.done()
+        exclude(work, "reports/\n")
+        (work / "reports").mkdir()
+        mine = work / "reports" / "a\r\nb"
+        mine.write_text("mine\n")
+        self.generated("reports/a?b")
+        self.assertEqual(build_run.sweep(self.db), [])
+        self.assertEqual(mine.read_text(), "mine\n")
+        self.assertEqual(build_run.kept_files(("git",), str(work), generated=("reports/a?b",)),
+                         "!! reports/a\\x0d\\x0ab")
+
+    def test_a_name_that_does_not_decode_keeps_the_tree(self):
+        """Review of build/sd-5429: a status that is no UTF-8 gives no answer, so the tree stays."""
+        work = self.blocked()
+        self.done()
+        self.generated("reports/")
+        with patch_family(build_run, "_read_bytes", lambda *args, **kwargs: b"!! reports/\xff\0"):
+            with self.assertRaises(build_run.Unread):
+                build_run.kept_files(("git",), str(work), generated=("reports/",))
+            self.assertEqual(build_run.sweep(self.db), [])
+        self.assertTrue(work.exists())
+
     def test_an_undeclared_ignored_file_keeps_the_tree_and_every_declared_path(self):
         """sd:10752: one ignored file the repo does not declare keeps the tree whole; nothing is deleted."""
         work = self.blocked()
