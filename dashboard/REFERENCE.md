@@ -176,7 +176,7 @@ Each acknowledgement binds exact event IDs and the displayed revision; stale sub
 Acknowledgement leaves notification delivery history and local task status separate.
 
 **Settings** at `/settings` holds the Fleet keys first: `sd.fleet_owners` and `sd.copilot_review`, read and set through the pack's own `sd config` functions in the server's process.
-Then **This machine**: `sd.builder_sandbox`, on or off in this machine's `config.json`.
+Then **This machine**: `sd.builder_sandbox`, on or off, and `sd.builder_sandbox_exempt`, the repositories it leaves out, in this machine's `config.json`.
 Then what each browser keeps for the dashboard: the theme and the sections width; the rail's right edge also drags the width, and both stay in browser storage.
 
 Today's **Queue** view shows each managed repository's `sd-ship lane` queue, with the host that runs it.

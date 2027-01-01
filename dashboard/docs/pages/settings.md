@@ -20,7 +20,10 @@ post, but the pack keeps it in this machine's `config.json`, so it has no
 shared row. The section names the machine, and unset shows as off. Each builder
 reads it at its start, a build's next fix round too; one that runs keeps what
 it started with. A stored value that is neither `on` nor `off` shows as it is, and
-a choice replaces it.
+a choice replaces it. The next row, `sd.builder_sandbox_exempt` (sd:16741), lists
+the repositories whose builders run without the sandbox while it is on, as
+checkout paths with commas between. `sd config unset` empties it; an empty field
+is refused.
 
 Dashboard (sd:5109) holds the lists other pages read, one workflow database
 row each (`sd_db.writes.set_setting`), never a config file, and the adversarial
@@ -71,7 +74,7 @@ in the browser's storage, so another browser keeps its own.
 
 ## In Help (260)
 
-- [Settings](/settings): the `sd.*` keys one value serves on every machine; under This machine, the sandbox for the unattended builders it starts, on or off; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys one value serves on every machine; under This machine, the sandbox for the unattended builders it starts, on or off, and the repositories exempt from it; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; and each GitHub owner's policy preset.
 
 ## In Help (280)
 

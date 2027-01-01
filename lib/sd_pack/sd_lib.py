@@ -326,10 +326,10 @@ CORE_CONFIG = {
                             "files its open threads when it stops), push (the hub pushes a landing and a builder's end), "
                             "rule (a session takes the option it recommends for a step that can be undone), enqueue (a "
                             "lead enqueues its build). Unset names none (sd:15856)."},
-    "secrets_file": {"pattern": r"[~/][^\x00\n]*",
-                     "description": "A file of secrets, such as a shell file that exports keys, that a sandboxed "
-                                    "builder's shell commands may not read. Unset names none (sd:15156). It grants "
-                                    "nothing."},
+    "builder_sandbox_exempt": {"pattern": r"~?/[^,\x00\n]+(,~?/[^,\x00\n]+)*", "description": "While sd.builder_sandbox is on, "
+                               "the repositories whose builders run without it: checkout paths, comma-separated. Unset exempts none (sd:16741)."},
+    "secrets_file": {"pattern": r"[~/][^\x00\n]*", "description": "A file of secrets, such as a shell file that exports keys, that "
+                     "a sandboxed builder's shell commands may not read. Unset names none (sd:15156). It grants nothing."},
     "overload_fallback": {"pattern": "[01]",
                           "description": "1: while a satellite's load is over its cap, this hub builds that lane's "
                                          "fresh queued builds of a repository checked out here (sd:8991). Unset or "

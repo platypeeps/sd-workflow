@@ -122,8 +122,8 @@ KEEP = 30
 
 #: The name `_dated_directory` gives a run: the day, then an unpadded `.N`
 #: when the day already has one. Unpadded means lexical order is not the
-#: order the runs happened in -- `.10` sorts before `.9` -- so retention
-#: orders by `_directory_order` and never by the name as text.
+#: order the runs happened in -- `.10` sorts before `.9` -- so names order
+#: by `_directory_order` and never as text.
 DATED_NAME = re.compile(r"\d{4}-\d{2}-\d{2}(?:\.[1-9]\d*)?")
 BACKUP_MANIFEST = "backup-manifest.json"
 
@@ -718,19 +718,17 @@ class Snapshot:
 
 
 def _dated_directory(root: Path, when: datetime) -> Path:
-    """A directory named for the day, with a suffix if the day is taken.
+    """A directory named for the day, with a suffix past the day's highest if the day is taken.
 
     Two runs in a day happen -- a scheduled one and one before a migration --
     and the second must not overwrite the first, because the first is the one
-    with the pre-migration rows.
+    with the pre-migration rows. A name retention freed is not taken again: it
+    would sort the newest run as the day's oldest (sd:16742).
     """
     stem = when.strftime("%Y-%m-%d")
-    candidate = root / stem
-    index = 1
-    while candidate.exists():
-        candidate = root / f"{stem}.{index}"
-        index += 1
-    return candidate
+    taken = [_directory_order(path)[1] for path in root.iterdir()
+             if DATED_NAME.fullmatch(path.name) and path.name[:10] == stem]
+    return root / (f"{stem}.{max(taken) + 1}" if taken else stem)
 
 
 def _counts(connection: sqlite3.Connection) -> dict[str, int]:
@@ -1462,27 +1460,42 @@ def _remove_owned(path: Path, identity: tuple[int, int, str], recheck, report=No
     return path
 
 
-def prune(root: Path, keep: int | None = KEEP) -> list[Path]:
+def prune(root: Path, keep: int | None = KEEP, *, latest: Path | None = None) -> list[Path]:
     """Apply requested retention only to unchanged, verified owned backups.
 
     The newest `keep` owned backups are found newest first; each older one is
     then verified and removed in turn, oldest first. A forensic copy among the
     newest is kept but not counted, so it never displaces the restorable
     snapshot the keep exists for (sd:8817).
+
+    Newest is by checkpoint, and by name only on a tie: an older build gave a
+    freed name to a newer run (sd:16742). A backup no checkpoint dates is not
+    owned, so it stays. The verification must find the identity that was
+    dated, or the backup stays. `latest`, the one the calling run just took,
+    counts as the newest even when the clock was set back.
     """
     _check_keep(keep)
     if keep is None:
         return []
     _retention_root(root)
     _finish_removals(root)
-    dated = sorted((path for path in root.iterdir() if DATED_NAME.fullmatch(path.name)), key=_directory_order)
+    dated = []
+    for path in root.iterdir():
+        if not DATED_NAME.fullmatch(path.name):
+            continue
+        try:
+            identity = _manifest_identity(path)
+            dated.append((path == latest, _taken_at(path), _directory_order(path), path, identity))
+        except BackupError:
+            continue
+    dated.sort()
     held = 0
     while dated and held < keep:
-        newest = dated.pop()
-        if _owned_backup(newest) is not None and not _forensic(newest):
+        *_, path, identity = dated.pop()
+        if _owned_backup(path) == identity and not _forensic(path):
             held += 1
     return [_remove_owned(path, identity, _manifest_identity)
-            for path in dated if (identity := _owned_backup(path)) is not None]
+            for *_, path, identity in dated if _owned_backup(path) == identity]
 
 
 def _forensic(directory: Path) -> bool:
@@ -1986,13 +1999,15 @@ def run(
         if keep_days is not None:
             removed = prune_older(root, keep_days, now=when)
         else:
-            removed = prune(root, keep) if keep is not None else []
+            removed = prune(root, keep, latest=directory) if keep is not None else []
     except OSError as error:
         raise BackupError(f"old snapshots were not removed: {error}") from None
     try:
         compressed, kept_raw = compress_older(root, directory)
     except OSError as error:
         compressed, kept_raw = [], [f"{root}: {error}"]
+    if not directory.is_dir():
+        raise BackupError(f"the backup this run took is gone: {directory}")
 
     return Snapshot(
         directory=directory,

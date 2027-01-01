@@ -669,8 +669,10 @@ class SandboxUnread(Exception):
     """A setting the builder's sandbox needs did not read: unknown, never off."""
 
 
-def sandbox_argv(env: dict) -> list[str]:
+def sandbox_argv(env: dict, repo: str) -> list[str]:
     """The `claude` flags that sandbox a builder's shell commands while `sd.builder_sandbox` is on, else none (sd:15156).
+    None for a `repo` that `sd.builder_sandbox_exempt` names (sd:16741): a key of `config.json`, as a sandboxed command
+    can write the workflow database and would exempt itself there.
 
     Past the worktree and the temp folder, a command writes only what the builder's own steps need: the workflow
     database (`sd task note`), the gate's slot locks, without which its test runs ignore the machine's cap, and the
@@ -680,6 +682,8 @@ def sandbox_argv(env: dict) -> list[str]:
     lib = _pack_module("sd_lib")
     try:
         if lib.core_setting("builder_sandbox", env) != "on":
+            return []
+        if any(paths.same(repo, path) for path in (lib.core_setting("builder_sandbox_exempt", env) or "").split(",")):
             return []
         secrets, ram = lib.core_setting("secrets_file", env), lib.core_setting("tmp_disk", env)
         named = hub.read(env.get("HOME"))
