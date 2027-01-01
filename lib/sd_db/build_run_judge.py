@@ -215,24 +215,24 @@ def kept_files(git: Collection[str], work: str, *, env: dict | None = None,
     `generated` (sd:10752) is the paths the repository declares its tools write: an ignored file one names
     is no kept line. This only reads. `git worktree remove` is the one delete, so a declared file goes with
     its tree or not at all: a tree git refuses (locked, a submodule) or a later check keeps loses nothing.
-    A line git quotes is never a declared file; a folder git lists whole, a nested repository, is declared
-    only under a declared folder (sd:15821).
+    A folder git lists whole, a nested repository, is declared only under a declared folder (sd:15821).
 
     With `build_output`, the sweep's read alone (sd:10830): also less a `BUILD_OUTPUT` folder beside its
     manifest. Every other caller keeps the plain read, where such a folder is still a file the run holds.
     """
-    lines = _read([*git, "-C", work, "-c", "core.quotePath=false", "status", "--porcelain", "--ignored",
-                   "--untracked-files=all"], env=env)
+    # `-z`: without it git quotes a name with a space, and no quoted name reads as declared (sd:16738).
+    entries = _read([*git, "-C", work, "status", "--porcelain", "-z", "--ignored", "--untracked-files=all"],
+                    env=env).split("\0")
     def rebuilt(line: str) -> bool:
         # Folder parts only: git ends an ignored folder with "/", so a file of that name is no cache.
-        parts = line[3:].strip('"').split("/")[:-1]
+        parts = line[3:].split("/")[:-1]
         return any(part in DISPOSABLE or (build_output and part in BUILD_OUTPUT
                                           and Path(work, *parts[:at], BUILD_OUTPUT[part]).is_file())
                    for at, part in enumerate(parts))
-    # `split`, not `splitlines`: git ends a line at "\n" alone, and U+2028 in a name is part of it.
-    return "\n".join(line for line in lines.split("\n") if line.strip() and not (
-        line.startswith("!! ") and (rebuilt(line) or (
-            not line.startswith('!! "') and _declared(line[3:], generated)))))
+    # A control character in a name is escaped after the match: callers read one line a file, and put it in a note.
+    return "\n".join(re.sub(r"[\x00-\x1f\x7f]", lambda found: f"\\x{ord(found[0]):02x}", line)
+                     for line in entries if line and not (
+                         line.startswith("!! ") and (rebuilt(line) or _declared(line[3:], generated))))
 
 
 #: What a worktree's folder is named while it is being removed: beside it, so the move is one rename.
