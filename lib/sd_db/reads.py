@@ -20,6 +20,7 @@ assertion was written against.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from collections import Counter
@@ -1952,18 +1953,29 @@ def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
               and isinstance(restart.get("passes"), list) for each in restart["passes"])]
 
 
-def _pass_cost(each: dict[str, Any]) -> tuple[int, int, float]:
-    """One ship review pass's reviewer cost: input and output tokens and API-equivalent USD, 0 for a figure not held."""
-    tokens_in, tokens_out, usd = 0, 0, 0.0
+def known_usd(usd: float, unpriced: int) -> float | None:
+    """A cost total's dollars (sd:16709): None, never $0, when no price adds to it and `unpriced` runs or passes do."""
+    return usd or (None if unpriced else 0.0)
+
+
+def _pass_cost(each: dict[str, Any]) -> dict[str, Any]:
+    """One ship review pass's reviewer cost: `tokens_in`, `tokens_out` and API-equivalent `usd`, 0 for a figure not
+    held, and `unpriced` (sd:16709), 1 when a reader it asked left no USD figure or it holds no list of readers."""
+    found = {"tokens_in": 0, "tokens_out": 0, "usd": 0.0, "unpriced": 0}
     report = each.get("report")
     outcomes = report.get("outcomes") if isinstance(report, dict) else None
-    for outcome in outcomes if isinstance(outcomes, list) else []:
+    if not isinstance(outcomes, list):
+        return {**found, "unpriced": 1}
+    for outcome in outcomes:
         cost = outcome.get("cost") if isinstance(outcome, dict) else None
-        if isinstance(cost, dict):
-            tokens_in += int(_number(cost.get("input_tokens")))
-            tokens_out += int(_number(cost.get("output_tokens")))
-            usd += _number(cost.get("usd"))
-    return tokens_in, tokens_out, usd
+        cost = cost if isinstance(cost, dict) else {}
+        usd = cost.get("usd")
+        found["tokens_in"] += int(_number(cost.get("input_tokens")))
+        found["tokens_out"] += int(_number(cost.get("output_tokens")))
+        found["usd"] += _number(usd)
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+            found["unpriced"] = 1
+    return found
 
 
 def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
@@ -1984,7 +1996,7 @@ def lane_passes_by_merge(connection: sqlite3.Connection) -> tuple[dict[tuple[str
                                                                     dict[tuple[str, str, str], dict[str, Any]]]:
     """Per merged pull request, from one read of the ship receipts (sd:15852): the review passes of its receipts,
     a build bundle's lane rounds (sd:11155), and their reviewer cost, a delivery's lane cost (sd:11192):
-    `tokens_in`, `tokens_out` and `usd`. Both count every pass, those a restart set aside too.
+    `tokens_in`, `tokens_out`, `usd` and the passes `unpriced`. Both count every pass, those a restart set aside too.
 
     The key is the receipt's `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name
     alone is not one pull request's, as two repositories, or two pull requests in turn, may share it (sd:11225).
@@ -1998,14 +2010,12 @@ def lane_passes_by_merge(connection: sqlite3.Connection) -> tuple[dict[tuple[str
                 and repository and branch and commit):
             continue
         key = (repository, branch, commit)
-        row = costs.setdefault(key, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        row = costs.setdefault(key, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0, "unpriced": 0})
         passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
         reviews[key] = reviews.get(key, 0) + len(passes)
         for each in passes:
-            tokens_in, tokens_out, usd = _pass_cost(each)
-            row["tokens_in"] += tokens_in
-            row["tokens_out"] += tokens_out
-            row["usd"] += usd
+            for name, figure in _pass_cost(each).items():
+                row[name] += figure
     return reviews, costs
 
 
@@ -2040,7 +2050,7 @@ def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]
     return out
 
 
-__all__ += ["bundle_rounds", "lane_passes_by_merge", "run_cost_rows"]
+__all__ += ["bundle_rounds", "known_usd", "lane_passes_by_merge", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
@@ -2052,7 +2062,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     each pass of the item's ship receipts, those a restart set aside too, and each pass whose recorded closing
     set names it (sd:13131); `lane_blocking`, those whose report blocked (sd:12832). Cost: the build runs' `run`
     and `bound` cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
-    its items. The builder's own review records no cost (sd:10400)."""
+    its items. The builder's own review records no cost (sd:10400). `unpriced` counts the runs and lane passes whose
+    cost is not whole, no record or one with no USD; with no price at all `usd` is None, never $0 (sd:16709)."""
     from .runner import ALONE
 
     wanted = None if items is None else set(items)
@@ -2065,13 +2076,14 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             leads.setdefault(row["parent"] or row["id"], []).append(
                 (row["item"], (row["run_count"] or 0) if alone else None))
     spent = {row["pass"]: row for row in connection.execute(
-        "SELECT pass, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(usd) AS usd FROM cost "
-        "WHERE source IN ('run', 'bound') AND pass IS NOT NULL GROUP BY pass")}
+        "SELECT pass, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(usd) AS usd, "
+        "COUNT(*) > COUNT(usd) AS unpriced FROM cost WHERE source IN ('run', 'bound') AND pass IS NOT NULL GROUP BY pass")}
     out: dict[int, dict[str, Any]] = {}
 
     def entry(item: int) -> dict[str, Any]:
         return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0,
-                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0,
+                                     "unpriced": 0})
 
     prev: sqlite3.Row | None = None
     for run in connection.execute(
@@ -2087,6 +2099,7 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             row["runs"] += 1
             row["blocking"] += blocking
             row["clean"] += int(clean)
+            row["unpriced"] += 1 if cost is None else cost["unpriced"]
             if cost is not None:
                 row["tokens_in"] += cost["tokens_in"] or 0
                 row["tokens_out"] += cost["tokens_out"] or 0
@@ -2112,19 +2125,19 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
                                 if type(number) is int)}
             report = each.get("report")
             blocked = int(isinstance(report, dict) and report.get("status") == "blocking")
-            tokens_in, tokens_out, usd = _pass_cost(each)
+            cost = _pass_cost(each)
             for item in charged:
                 if wanted is not None and item not in wanted:
                     continue
                 row = entry(item)
                 row["lane"] += 1
                 row["lane_blocking"] += blocked
-                row["tokens_in"] += tokens_in
-                row["tokens_out"] += tokens_out
-                row["usd"] += usd
+                for name, figure in cost.items():
+                    row[name] += figure
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
-        row["usd"] = round(row["usd"], 2)
+        usd = known_usd(row["usd"], row["unpriced"])
+        row["usd"] = None if usd is None else round(usd, 2)
     return out
 
 

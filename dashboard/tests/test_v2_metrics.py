@@ -577,11 +577,22 @@ class TheReviewRounds(Fixture):
         """Lead review of build/sd-2459: the page summed the 200 listed rows for its headline; the totals are every
         item's, here 201 at one round and $1 each."""
         costs = {item: {"item": item, "runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1,
-                        "tokens_out": 1, "usd": 1.0} for item in range(1, 202)}
+                        "tokens_out": 1, "usd": 1.0, "unpriced": 0} for item in range(1, 202)}
         with mock.patch.object(reads, "review_costs", return_value=costs):
             reviews = self.doc()["reviews"]
         self.assertEqual((reviews["total"], len(reviews["items"])), (201, metrics_screen.REVIEWS_MAX))
         self.assertEqual((reviews["rounds"], reviews["usd"]), (201, 201.0))
+
+    def test_an_unknown_cost_is_listed_last_and_counted_beside_the_total(self):
+        """sd:16709: an item whose cost no record prices is None, never $0, and the total says what it leaves out."""
+        row = {"runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1}
+        costs = {1: {**row, "item": 1, "usd": None, "unpriced": 2}, 2: {**row, "item": 2, "usd": 3.0, "unpriced": 1}}
+        with mock.patch.object(reads, "review_costs", return_value=costs):
+            reviews = self.doc()["reviews"]
+            self.assertEqual(metrics_screen.snapshot(self.connection, now=NOW)["review_rounds"]["unpriced"], 3)
+        self.assertEqual(([one["item"] for one in reviews["items"]], reviews["usd"], reviews["unpriced"]), ([2, 1], 3.0, 3))
+        with mock.patch.object(reads, "review_costs", return_value={1: costs[1]}):
+            self.assertIsNone(self.doc()["reviews"]["usd"])
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
@@ -2875,6 +2886,43 @@ class TheDeliveryCost(Fixture):
         (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
         self.assertEqual((repo["prs"], repo["phases"]["build"], repo["phases"]["lane"]), (1, None, 4.0))
 
+    def test_a_cost_with_no_price_leaves_the_median_and_is_counted(self):
+        """sd:16709: a pull request no record prices is no $0 sample; one priced in part says so."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, lane=None, built=False)  # nothing priced
+        zone = datetime.timezone.utc
+        every = metrics_screen.delivery_costs(self.connection, now=NOW, zone=zone)["all"]
+        self.assertEqual((every["prs"], every["median"], every["p90"], every["usd"], every["phases"]["lane"]), (1, None, None, None, None))
+        self.delivered(2, build=2.0, lane=None)  # build alone
+        self.delivered(3, build=0.0, lane=0.0)  # free, and known to be
+        every = metrics_screen.delivery_costs(self.connection, now=NOW, zone=zone)["all"]
+        self.assertEqual((every["prs"], every["median"], every["usd"]), (3, 1.0, 2.0))
+        self.assertEqual(every["unpriced"], {"prs": 2, "build": 0, "review": 0, "fix": 0, "lane": 2})
+        self.assertEqual((every["phases"]["lane"], every["medians"]["lane"], every["tokens_in"]), (None, 0.0, 35))
+
+    def test_a_pull_request_with_no_ship_receipt_has_an_unknown_lane_cost(self):
+        """sd:16709: no receipt is no evidence, where a receipt that holds no pass is a known $0."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=1.0)
+        self.delivered(2, built=False)
+        read = lambda: metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["all"]  # noqa: E731
+        self.connection.execute("UPDATE state SET body = json_set(body, '$.passes', json('[]')) WHERE key LIKE 'ship:%'")
+        self.assertEqual([read()[key] for key in ("usd", "median")] + [read()["unpriced"]["lane"]], [1.0, 0.5, 0])
+        self.connection.execute("DELETE FROM state WHERE key LIKE 'ship:%'")
+        every = read()
+        self.assertEqual((every["usd"], every["median"], every["phases"]["lane"], every["unpriced"]["lane"]), (1.0, 1.0, None, 2))
+
+    def test_a_train_keeps_each_member_s_unpriced_count_and_a_run_with_no_cost_row_is_one(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        train = {"train_landed": "train/sd-7"}
+        self.delivered(1, build=1.0, lane=None, commit="7" * 40, train=train)
+        self.delivered(2, build=3.0, commit="8" * 40, train=train)
+        self.connection.execute("DELETE FROM cost WHERE pass = 'ab2'")
+        self.connection.commit()
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["usd"], repo["unpriced"]),
+                         (1, 2.0, {"prs": 1, "build": 1, "review": 0, "fix": 0, "lane": 1}))
+
     def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
         upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
         self.delivered(1, build=2.0, fix=3.0)  # 2 + 3 + 1 lane = 6
@@ -3984,6 +4032,12 @@ await flush();"""
              "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1, "usd": 1.0} for n in range(1, 201)]}
         out = self.run_page("R.line = ELS['rev-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
+        # sd:16709: a run or pass with no price is named in the headline and in its row.
+        doc["reviews"].update(unpriced=3, items=[{**doc["reviews"]["items"][0], "usd": None, "unpriced": 2},
+                                                 {**doc["reviews"]["items"][1], "unpriced": 1}])
+        out = self.run_page("R.line = ELS['rev-line'].textContent; R.body = ELS['rev-body'].html;", doc)["R"]
+        self.assertEqual(out["line"], "201 review rounds across 201 items, $201.00 + 3 unknown.")
+        self.assertEqual(re.findall(r'<td class="num">([^<]*(?:unknown|[$])[^<]*)</td>', out["body"]), ["2 unknown", "$1.00 + 1 unknown"])
 
     def card(self, panel):
         page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
@@ -4104,6 +4158,12 @@ await flush();"""
         again = self.run_page("R.line = ELS['cost-line'].textContent;", doc)
         self.assertEqual(again["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered "
                                            "in 30 days (1 hand-built: lane review cost only).")
+        # sd:16709: the headline and each phase name the pull requests no whole price covers.
+        doc["costs"]["all"].update(hand=0, unpriced={"prs": 1})
+        doc["costs"]["repos"][0].update(unpriced={"prs": 1, "build": 0, "review": 0, "fix": 0, "lane": 1})
+        part = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)["R"]
+        self.assertTrue(part["line"].endswith("delivered in 30 days; 1 of them holds a cost with no price."), part["line"])
+        self.assertIn('<td class="num hide-sm">$2.00 + 1 unknown</td>', part["body"])
         self.assertIn("phased &lt;b&gt;", out["R"]["body"])
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])

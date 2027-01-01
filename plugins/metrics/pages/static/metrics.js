@@ -366,11 +366,11 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   function reviews() {
     const R = DOC?.reviews;
     if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="10">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; $('rev-line').textContent = 'Review rounds not read.'; return; }
-    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
+    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${costUnknown(r.usd, r.unpriced)}</td></tr>`)}`
       : html`<tr><td colspan="10" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
     // The totals are the server's, over every item: the table lists the REVIEWS_MAX costliest only.
-    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${money(R.usd)}.`;
+    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${costUnknown(R.usd, R.unpriced)}.`;
   }
   // Fix rounds per repository (sd:16535), closed under Review rounds; the server sends the most rounds first.
   function repoRounds() {
@@ -410,14 +410,17 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     } catch (e) { window.shell.toast(`Not saved: ${e.message}`); }
   }
   // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
+  const COST_PHASES = ['build', 'review', 'fix', 'lane'];
   function costs() {
     const C = DOC?.costs;
     if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
     const A = C.all;
     const hand = A?.hand ? ` (${A.hand} hand-built: lane review cost only)` : '';
-    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}.`
+    const part = A?.unpriced?.prs ? `; ${A.unpriced.prs} of them ${A.unpriced.prs === 1 ? 'holds' : 'hold'} a cost with no price` : '';
+    const phase = (r, p) => costUnknown(r.phases[p], r.unpriced?.[p]);
+    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}${part}.`
       : `No pull request delivered in ${C.days} days.`;
-    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td><td class="num hide-sm">${money(r.phases.build)}</td><td class="num hide-sm">${money(r.phases.review)}</td><td class="num hide-sm">${money(r.phases.fix)}</td><td class="num hide-sm">${money(r.phases.lane)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
+    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td>${COST_PHASES.map(p => html`<td class="num hide-sm">${phase(r, p)}</td>`)}<td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
   }
   // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
   const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
