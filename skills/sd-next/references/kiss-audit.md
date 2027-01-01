@@ -39,6 +39,7 @@ Count net lines per repository.
 ## 2. Unused skills
 
 Run `sd skill list --usage --json`.
+If it refuses and names the skills plugin, report that refusal under this heading and go to the next section.
 Take each skill whose last use is more than 60 days before that Monday, or never used and in `contrib/` for longer than that.
 Drop each skill a ruling kept, on whatever item it was ruled: for each skill, run `sd store items --grep '<name>' --json` and `sd store items --grep '<name>' --parked --json`, and read the notes of each row with `sd task show <id> --json`.
 Drop the skill when a note of `kind` decision there keeps it, naming it by its exact full name, not as part of a longer name.

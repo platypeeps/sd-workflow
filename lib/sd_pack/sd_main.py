@@ -625,12 +625,10 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
         argv = ["-C", directory, *argv]
     entry, _summary = FOLDED_VERBS[verb]
     try:
-        run = entry()
+        return int(entry()(argv))
     except Refusal as refusal:
         print(f"sd: {refusal}", file=sys.stderr)
         return 1
-    try:
-        return int(run(argv))
     except SystemExit as stop:
         # A usage error, or `--help`: an exit status, as `main` returns one for its own parser.
         if stop.code is None or isinstance(stop.code, int):

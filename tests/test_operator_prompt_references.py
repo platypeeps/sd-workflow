@@ -210,6 +210,11 @@ class KissAudit(unittest.TestCase):
                     answer = subprocess.run([sys.executable, str(ROOT / "bin" / tool), *verbs, "--help"],
                                             capture_output=True, text=True, check=False,
                                             env=clean_environment(HOME=home))
+                    if verbs == ["skill", "list"]:
+                        # The skills plugin's (sd:16812); `tests/test_plugin_verbs.py` runs it. Without the plugin the audit goes on.
+                        self.assertIn("ships with the skills plugin", answer.stderr)
+                        self.assertIn("If it refuses and names the skills plugin", reference("sd-next", "kiss-audit.md"))
+                        continue
                     self.assertEqual(answer.returncode, 0, answer.stderr[-300:])
                     for flag in flags:
                         self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")

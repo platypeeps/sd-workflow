@@ -149,8 +149,8 @@ class TheCore(unittest.TestCase):
         names = "|".join(GONE)
         statement = re.compile(rf"^\s*(?:import (?:{names})\b|from (?:{names}) import|from (?:sd_db|sd_dashboard|\.+)\s*"
                                rf"import .*\b(?:{names})\b|from (?:sd_db|sd_dashboard)?\.*(?:{names}) import)", re.MULTILINE)
-        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "bin", "lib", "dashboard", "plugins", "hooks"],
-                                 capture_output=True, text=True, check=True, env=clean_environment()).stdout.split("\0")
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--deduplicate", "bin", "lib", "dashboard", "plugins",
+                                  "hooks"], capture_output=True, text=True, check=True, env=clean_environment()).stdout.split("\0")
         files = [ROOT / name for name in tracked if name and "/tests/" not in name and (name.endswith(".py") or name.startswith("bin/"))]
         self.assertGreater(len(files), 200)
         found = [str(path.relative_to(ROOT)) for path in files
