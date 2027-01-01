@@ -133,10 +133,61 @@ def _embed_image(rel: str, alt: str, piece_dir: str) -> str:
 
 
 def _fence_closer(line: str):
-    opening = re.match(r"^(`{3,}|~{3,})", line)
+    """The pattern that closes the code fence `line` opens, or None; "```x``` marks code" opens none."""
+    opening = re.match(r"^ {0,3}(`{3,}(?!.*`)|~{3,})", line)
     if opening:
         fence = opening.group(1)
-        return re.compile(re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
+        return re.compile(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+    return None
+
+
+#: A list marker and the spaces before its text: `- `, `1. `. Five spaces after one start code.
+_MARKER = re.compile(r" {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?! )| )")
+_RULE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
+_UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *")
+#: A line that is no paragraph text: a heading or a quote.
+_BLOCK = re.compile(r" {0,3}(?:#{1,6} |>)")
+
+
+def draft_section(document: str) -> str | None:
+    """The prose below the first standalone `## Draft` line outside code, or None without one (sd:16747).
+
+    Only a fence of the document hides that line: a list item, and a fence in it, ends at a line left of its text.
+    So this tells a fence of the document from one in an item, on the marker (`- ```md`) or below it. A line that
+    opens no item leaves a fence below it the document's: a Setext underline (`-` below text), an empty item or a
+    numbered one not at 1 below text, an empty item before a blank line.
+    The gates and the publication read this one; `pages/lib/draft.py` in the writing pack holds the rule.
+    shortcut: an unindented line that continues an item's or a quote's paragraph ends it here, and an HTML block
+    is text; use a CommonMark parser if a piece needs either.
+    """
+    text, end = document.replace("\r\n", "\n"), 0
+    closing = None  # what closes the document's open fence
+    inset = 0  # the column of the open list item's text
+    empty = para = False  # the item has no text yet; the line above is a paragraph of the document
+    for line in text.split("\n"):
+        end += len(line) + 1
+        flat = line.expandtabs(4).rstrip() + " "  # the space gives an empty item (`-`) its text column
+        if closing is not None:
+            if closing.fullmatch(flat):
+                closing = None
+        elif flat.isspace():
+            inset, empty, para = 0 if empty else inset, False, False
+        elif inset and flat.startswith(" " * inset):
+            empty = False
+        elif line.rstrip() == "## Draft":
+            return text[end:]
+        elif para and _UNDERLINE.fullmatch(flat):
+            inset, para = 0, False
+        else:
+            closing = _fence_closer(flat)
+            rule = closing or _RULE.fullmatch(flat)
+            marker = None if rule else _MARKER.match(flat)
+            rest = flat[marker.end():] if marker else ""
+            if marker and not (para and (not rest or int(marker.group(1) or 1) != 1)):
+                inset, empty, para = marker.end(), not rest, False
+            else:
+                # Four spaces continue a paragraph, and are code below none.
+                inset, para = 0, not rule and not _BLOCK.match(flat) and (para or not flat.startswith("    "))
     return None
 
 
@@ -235,7 +286,7 @@ def md_to_html(md: str, piece_dir: str) -> str:
         while i < n:
             cs = lines[i].strip()
             if (not cs or re.match(r"^(#{1,6})\s+", cs)
-                    or re.match(r"^(`{3,}|~{3,})", cs)
+                    or _fence_closer(cs)
                     or re.match(r"^[-*]\s+", cs)
                     or (cs.startswith("|") and i + 1 < n and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()))
                     or cs == "---" or re.match(r"^!\[[^\]]*\]\([^)]+\)$", cs)):
@@ -260,10 +311,10 @@ def build(snapshot, metadata, repo, connection=None):
     title = metadata.get("title")
     if not isinstance(title, str) or not title.strip():
         die("publication needs a title")
-    match = re.search(r"(?ms)^## Draft\s*\n(.*)\Z", snapshot["text"])
-    if not match or not match.group(1).strip():
+    prose = draft_section(snapshot["text"])
+    if not prose or not prose.strip():
         die("publication needs a nonempty Draft section")
-    markdown = match.group(1).strip("\n")
+    markdown = prose.strip("\n")
     tip = metadata.get("tip") or ""
     tip_source = None
     if tip:
