@@ -30,6 +30,8 @@ heartbeat keeps only its newest reading, so it has no days to draw.
 The week (`weekly.weekly_numbers`) and the observed activity under it
 (`reporting.metrics`) read the 168 hours up to the read, its last second out
 (sd:16710), in the database and in Git alike; both name the hours they span.
+The server keeps the week for minutes, and the activity reads the kept week's
+own hours, so the two always cover the same ones.
 Reverts and commits name how many repositories' histories they read and which
 were not; with none read both are unknown, never 0 (sd:16712).
 

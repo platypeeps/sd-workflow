@@ -196,7 +196,7 @@ def _trend(connection, today):
 
 
 def _numbers(connection, now):
-    return {"error": "", "rows": [{"key": n.key, "label": n.label, "value": n.value, "unit": n.unit, "inputs": [list(i) for i in n.inputs]}
+    return {"error": "", "until": now, "rows": [{"key": n.key, "label": n.label, "value": n.value, "unit": n.unit, "inputs": [list(i) for i in n.inputs]}
                                   for n in weekly_numbers(connection, now=now)]}
 
 
@@ -1466,6 +1466,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
     today = _stamp(now).date()
     read_slow = kept or (lambda name: slow(connection, name, now=now))
     current, trend = _guard(lambda: read_slow("usage")), _guard(lambda: _trend(connection, today))
+    numbers = _guard(lambda: read_slow("numbers"))  # Kept for minutes, so `observed` reads the week they read (sd:16710).
     spend = current if month is None else _past(connection, month, now, current)
     ranged = {"ranged": _ranged(connection, now, today)} if span == "6mo" else {}
     # One read of the ship receipts serves Costs and both `phases` windows; a failed read is tried again.
@@ -1476,10 +1477,10 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "attention": _attention(current, trend),
         "usage": spend,
         "trend": trend,
-        "numbers": _guard(lambda: read_slow("numbers")),
+        "numbers": numbers,
         "scorecard": _guard(lambda: _scorecard(connection, now)), "plugins": _guard(lambda: plugin_budget.month(connection, now=now)),
         "age": _guard(lambda: _age(connection, now)),
-        "observed": _guard(lambda: {"error": "", **reporting.metrics(connection, now=now)}),
+        "observed": _guard(lambda: {"error": "", **reporting.metrics(connection, now=numbers.get("until", now))}),
         "controls": _guard(lambda: _controls(connection)),
         "ci": _guard(lambda: _ci(connection, now)),
         "lanes": _guard(lambda: _lanes(connection, now)),

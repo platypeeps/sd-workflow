@@ -327,6 +327,24 @@ class TheDocument(Fixture):
         self.assertEqual(kept["usage"], self.doc()["usage"])
         self.assertEqual(kept["numbers"], self.doc()["numbers"])
 
+    def test_the_activity_reads_the_week_the_kept_numbers_read(self):
+        """sd:16710: the server keeps the numbers for minutes; activity read at the request had another 168 hours."""
+        for at in ("2026-08-30T11:30:00+00:00", "2026-09-06T11:30:00+00:00"):  # in the kept week, and after it
+            item = self.item("Shipped", kind="task")
+            self.connection.execute("UPDATE item SET status = 'done', shipped_at = ? WHERE id = ?", (at, item))
+        kept = {name: metrics_screen.slow(self.connection, name, now="2026-09-06T11:00:00Z") for name in metrics_screen.SLOW}
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        rows = {row["key"]: dict(row["inputs"]) for row in doc["numbers"]["rows"]}
+        self.assertEqual(rows["cost_per_shipped"]["week"], "2026-08-30 11:00 to 2026-09-06 11:00 UTC")
+        self.assertEqual((doc["observed"]["since"], doc["observed"]["until"]), ("2026-08-30T11:00:00Z", "2026-09-06T11:00:00Z"))
+        self.assertEqual((rows["cost_per_shipped"]["shipped items"], doc["observed"]["recorded_deliveries"]), ("1", 1))
+
+        def unread(name):
+            raise sqlite3.OperationalError("database is locked")
+
+        failed = metrics_screen.document(self.connection, now=NOW, kept=unread)
+        self.assertEqual(failed["observed"]["until"], NOW)
+
     def test_a_kept_part_with_no_reading_is_its_error_and_a_stale_month_lights_no_lamp(self):
         def kept(name):
             raise sqlite3.OperationalError("database is locked")
