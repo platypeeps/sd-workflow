@@ -70,6 +70,17 @@ class ReadProbeTests(ReviewFixture):
         self.assertEqual((result["status"], result["completed_reviews"], result["reviewed_by"]), ("unavailable", 0, []))
         self.assertEqual(len(result["outcomes"]), 2)
 
+    def test_a_dry_run_shows_the_probe_line_a_run_sends(self) -> None:
+        """sd:16658: the planned stdin is the sent one, with a placeholder where a run draws its word."""
+        root = self.make_repo()
+        (root / "src.py").write_text("value = 1\n")
+        result = sd_review.review(root, namespace(dry_run=True), FakeRunner(), self.environment(), self.chatgpt_home())
+        planned = [row["stdin"] for row in result["planned_invocations"] if row["backend"] == "codex"]
+        runner = FakeRunner()
+        sd_review.review(root, namespace(), runner, self.environment(), self.chatgpt_home())
+        sent = next(call["stdin"] for call in runner.calls if call["stdin"])
+        self.assertEqual(planned, [re.sub(r"(?<=\nRead probe: )[0-9a-f]{16}\n$", "<a new word each run>\n", sent)])
+
     def test_every_reader_is_asked_for_the_word(self) -> None:
         prompt = sd_review.build_prompt(sd_review.Subject("planning", "HEAD", "worktree", ("design.md",), 1, ""), False, "")
         for text in (prompt, sd_review.URL_OUTPUT_CONTRACT):

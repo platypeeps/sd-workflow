@@ -46,7 +46,7 @@ class StdinTransportTests(ReviewFixture):
         program.write_text("import hashlib,json,sys\nfrom pathlib import Path\n"
             "sent=sys.stdin.read() if sys.argv[-1]=='-' else sys.argv[-1]\n"
             "data,_,word=sent.rpartition('\\n\\nRead probe: ')\n"
-            f"Path({str(receipt)!r}).write_text(json.dumps({{'bytes':len(data.encode()),'sha256':hashlib.sha256(data.encode()).hexdigest(),'last_arg':sys.argv[-1] if sys.argv[-1]=='-' else 'prompt-in-argv'}}))\n"
+            f"Path({str(receipt)!r}).write_text(json.dumps({{'bytes':len(data.encode()),'sha256':hashlib.sha256(data.encode()).hexdigest(),'sent_sha256':hashlib.sha256(sent.encode()).hexdigest(),'last_arg':sys.argv[-1] if sys.argv[-1]=='-' else 'prompt-in-argv'}}))\n"
             "print(json.dumps({'findings': [], 'read_word': word.strip()}))\n")
         prompt = "fixture-é-" * 100000
         self.assertLess(len(prompt.encode()), sd_review.MAX_OUTPUT_BYTES)
@@ -56,13 +56,15 @@ class StdinTransportTests(ReviewFixture):
             sd_review.Subject("worktree", "HEAD", "worktree", (), 0, ""), prompt,
             sd_review.subprocess_runner, self.environment(), 10, self.chatgpt_home())
         self.assertEqual(outcome.status, sd_review.CLEAN, outcome.detail)
-        self.assertEqual(json.loads(receipt.read_text()), {"bytes":len(prompt.encode()),
+        received = json.loads(receipt.read_text())
+        sent_sha256 = received.pop("sent_sha256")  # of all the child read, the probe line included
+        self.assertEqual(received, {"bytes":len(prompt.encode()),
             "sha256":hashlib.sha256(prompt.encode()).hexdigest(), "last_arg":"-"})
         self.assertNotIn(prompt, outcome.argv)
         # `skill_suppression` is None because this call supplies no probe: the
         # key is null here rather than absent, so a reader of one outcome can
         # tell "not measured" from "measured and inert".
-        self.assertEqual({**outcome.diagnostic, "prompt_sha256": ""}, {"prompt_transport": "stdin", "prompt_sha256": "",
+        self.assertEqual(outcome.diagnostic, {"prompt_transport": "stdin", "prompt_sha256": sent_sha256,
                          "prompt_bytes": len((prompt + sd_review.sd_review_lenses.READ_PROBE).encode()),
                          "skill_suppression": None})
 
