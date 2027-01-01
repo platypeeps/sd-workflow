@@ -2230,12 +2230,11 @@ def _completed(stamp: str, report: dict[str, Any], *, whole: bool) -> _Pass | No
             else frozenset(), rows, whole, _blocking(rows))
 
 
-def _review_streams(connection: sqlite3.Connection,
-                    since: str) -> dict[str, tuple[str, tuple[Any, ...], list[_Pass]]]:
-    """Every review stream that ran at or after `since`, read whole: the lead's `review:v1:` checkpoints and each
-    `ship:` receipt's passes, each `(source, its ruling stream, its completed passes oldest first)`."""
-    # Each stream: (source, its ruling stream, its passes oldest first). A stream that ran in the window is
-    # read whole, so a repeat of a finding first raised before `since` is no new one (lane review, build/sd-2446).
+def _review_streams(connection: sqlite3.Connection, since: str, *,
+                    settled: bool = True) -> dict[str, tuple[str, tuple[Any, ...], list[_Pass]]]:
+    """Every review stream that ran at or after `since`, read whole so a repeat of an older finding is no new one: the
+    lead's `review:v1:` checkpoints and each `ship:` receipt's passes, each `(source, its ruling stream, its completed
+    passes oldest first)`. `settled` False drops a build run's `lead_pass` record, which restates a recorded pass."""
     streams: dict[str, tuple[str, tuple[Any, ...], list[_Pass]]] = {}
     for key, stamp, body in connection.execute(
             "SELECT key, timestamp, body FROM state WHERE kind = 'checkpoint' AND key IN (SELECT key FROM state "
@@ -2244,7 +2243,8 @@ def _review_streams(connection: sqlite3.Connection,
             value = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
-        if isinstance(value, dict) and (one := _completed(stamp, value, whole=_status(value) == "clean")):
+        one = _completed(stamp, value, whole=_status(value) == "clean") if isinstance(value, dict) else None
+        if one and (settled or not value.get("settled_by")):
             streams.setdefault(key, ("lead", ("lead", value.get("repository"), value.get("branch")), []))[2].append(one)
     for key, body in connection.execute(
             "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "

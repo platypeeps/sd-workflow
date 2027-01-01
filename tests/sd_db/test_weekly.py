@@ -61,7 +61,7 @@ class TheWindow(Weekly):
                 self.assertEqual([subject for _path, subject in found["reverts"].inputs if subject.startswith("Revert")],
                                  ["Revert last", "Revert first"])
                 self.assertEqual(dict(found["commits_per_shipped"].inputs)["shipped items"], "2")
-                self.assertEqual([seen[key] for key in ("recorded_requests", "finished_review_attempts", "recorded_deliveries")],
+                self.assertEqual([seen[key] for key in ("recorded_requests", "finished_review_attempts", "shipped_items")],
                                  [2, 2, 2])
                 self.assertEqual([datetime.fromisoformat(seen[key]) for key in ("since", "until")], [start, end])
                 self.assertEqual(dict(found["cost_per_shipped"].inputs)["week"],

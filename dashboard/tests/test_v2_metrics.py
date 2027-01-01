@@ -45,6 +45,7 @@ from sd_dashboard import (
 from sd_dashboard.v2 import pages as registry
 from sd_dashboard.v2 import plugins
 from sd_db import (
+    add_note,
     provider_controls,
     reads,
     transition,
@@ -337,7 +338,7 @@ class TheDocument(Fixture):
         rows = {row["key"]: dict(row["inputs"]) for row in doc["numbers"]["rows"]}
         self.assertEqual(rows["cost_per_shipped"]["week"], "2026-08-30 11:00 to 2026-09-06 11:00 UTC")
         self.assertEqual((doc["observed"]["since"], doc["observed"]["until"]), ("2026-08-30T11:00:00Z", "2026-09-06T11:00:00Z"))
-        self.assertEqual((rows["cost_per_shipped"]["shipped items"], doc["observed"]["recorded_deliveries"]), ("1", 1))
+        self.assertEqual((rows["cost_per_shipped"]["shipped items"], doc["observed"]["shipped_items"]), ("1", 1))
 
         def unread(name):
             raise sqlite3.OperationalError("database is locked")
@@ -1302,6 +1303,81 @@ class TheReviewerAccuracy(Fixture):
     def test_a_failed_read_is_the_parts_error(self):
         with mock.patch.object(reads, "reviewer_accuracy", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["accuracy"], {"error": "OperationalError: database is locked"})
+
+
+class TheObserved(Fixture):
+    """sd:16702: the week's recorded review passes and code deliveries. NOW ends the week at 2026-09-06 12:00."""
+
+    BRANCH = "review:v1:example/alpha:build/sd-1"
+
+    def record(self, key, body, at="2026-09-05T10:00:00+00:00"):
+        from sd_db.writes import record_state
+
+        record_state(self.connection, "checkpoint", key=key, timestamp=at, body=body)
+
+    def closed(self, reason, at="2026-09-03T10:00:00Z", *comments):
+        made = self.item("Closed", kind="task", status="in_progress")
+        for body in comments:
+            add_note(self.connection, made, "comment", body)
+        workflow.change_status(self.connection, made, "done", who="sd-ship", reason=reason)
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (at, made))
+        self.connection.commit()
+        return made
+
+    def counts(self):
+        found = self.doc()["observed"]
+        self.assertEqual(found["error"], "")
+        return {key: value for key, value in found.items() if type(value) is int}
+
+    def test_lead_and_lane_passes_count_once_each_and_only_when_completed(self):
+        self.record(self.BRANCH, {"status": "blocking", "findings": []})
+        self.record(self.BRANCH, {"status": "clean"}, "2026-08-30T11:59:59+00:00")  # before the week
+        self.record(self.BRANCH, {"status": "clean"}, "2026-09-06T12:00:00+00:00")  # after it
+        # The build run's settled record restates the blocking pass above: one review, two rows.
+        self.record(self.BRANCH, {"status": "advisory", "settled_by": "build run r1"}, "2026-09-05T10:05:00+00:00")
+        self.record(f"{self.BRANCH}:early", {"status": "clean", "findings": []})  # the lane's own, ahead of its turn
+        self.record("review:v1:example/alpha:build/sd-2", ["not a record"])
+        passes = [{"started_at": "2026-09-05T09:00:00+00:00", "report": {"status": "blocking", "findings": []}},
+                  {"started_at": "2026-08-01T09:00:00+00:00", "report": {"status": "clean", "findings": []}},
+                  {"started_at": "2026-09-05T09:10:00+00:00", "report": {"status": "refused", "findings": []}},
+                  {"started_at": "2026-09-05T09:20:00+00:00"}]
+        again = [{"started_at": "2026-09-05T08:00:00+00:00", "report": {"status": "clean", "findings": []}}]
+        for _save in range(2):  # a receipt is saved whole at each step: its newest row alone counts
+            self.record("ship:one", {"item": 7, "passes": passes, "superseded_reviews": [{"passes": again}]})
+        found = self.counts()
+        self.assertEqual((found["lead_review_passes"], found["lane_review_passes"]), (1, 3))
+
+    def test_a_build_is_a_review_attempt_only_in_the_reviewer_role(self):
+        from sd_db.writes import create_build
+
+        item = self.item("Built", kind="task")
+        for role in ("author", "reviewer"):
+            build = create_build(self.connection, item=item, role=role, status="done", lane="parallel")
+            self.connection.execute("UPDATE build SET ended = '2026-09-03T10:00:00Z' WHERE id = ?", (build,))
+        self.connection.commit()
+        found = self.counts()
+        self.assertEqual([found[key] for key in ("finished_review_attempts", "lead_review_passes", "lane_review_passes")], [1, 0, 0])
+
+    def test_an_item_is_delivered_once_by_its_evidence_and_never_by_a_manual_close(self):
+        sha, url = "a" * 40, "https://github.com/example/alpha/pull/7"
+        both = self.closed(f"delivered at {sha} on origin/main", "2026-09-03T10:00:00Z",
+                           f"Code delivery {url} at {sha}", f"Code delivery {url} at {'b' * 40}")
+        # Its next landing, as the kept week ends minutes before the read: the one inside still counts.
+        add_note(self.connection, both, "comment", f"Code delivery {url} at {'d' * 40}")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND body LIKE ?", (NOW, both, f"%{'d' * 40}"))
+        slice_ = self.item("A slice, still open", kind="task", status="in_progress")
+        add_note(self.connection, slice_, "comment", f"Code delivery {url} at {'c' * 40}")
+        self.connection.execute("UPDATE note SET timestamp = '2026-09-04T10:00:00Z' WHERE item = ?", (slice_,))
+        self.closed("no longer needed")
+        self.closed(f"duplicate, never delivered at {sha}")
+        for outside in ("2026-08-30T11:59:59Z", NOW):
+            self.closed(f"delivered at {sha} on origin/main", outside)
+        self.assertEqual([self.counts()[key] for key in ("delivered_items", "shipped_items")], [2, 0])
+        # A shipment is the explicit date alone: a publication has one and no merge; a delivered item may have both.
+        for item in (both, self.item("Published")):
+            self.connection.execute("UPDATE item SET shipped_at = '2026-09-03T10:00:00Z' WHERE id = ?", (item,))
+        self.connection.commit()
+        self.assertEqual([self.counts()[key] for key in ("delivered_items", "shipped_items")], [2, 2])
 
 
 class TheShares(Fixture):
@@ -3011,7 +3087,8 @@ class TheDeliveryCost(Fixture):
         # streams reduce the receipts apart.
         reads_ = [sql for sql in ran if "key >= 'ship:' AND key < 'ship;' GROUP BY key" in sql]
         self.assertEqual(len(reads_), 2, reads_)
-        self.assertEqual(len([sql for sql in ran if "MAX(id)" in sql and "ship" in sql]), 5)
+        self.assertEqual(len([sql for sql in ran if "MAX(id)" in sql and "ship" in sql]), 6,
+                         "the sixth is Observed activity's, of the receipts saved in its week alone (sd:16702)")
         plan = " ".join(row[3] for row in self.connection.execute("EXPLAIN QUERY PLAN " + reads_[0]))
         self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)
 
@@ -3853,6 +3930,19 @@ R.sc = ELS['sc-body'].html; R.hist = ELS.hist.html;""")
         self.assertIn('aria-label="3-6d: 1 items, 1 ready to send"', r["hist"])
         # sd:5474: a bar links to Tasks' list at its bucket, open items only, under Realm All (sd:5753): the scope the bar counts.
         self.assertIn('<a class="hbar" href="/tasks?view=list&age=3&active=1&realm=all" aria-label="3-6d', r["hist"])
+
+    def test_observed_activity_names_passes_attempts_and_items_in_both_places(self):
+        """sd:16702: the line under The week and its Details show the same counts, each under its own name."""
+        doc = self.doc()
+        doc["observed"].update(recorded_requests=3, lead_review_passes=724, lane_review_passes=1, finished_review_attempts=0,
+                               delivered_items=480, shipped_items=2)
+        out = self.run_page("""R.line = ELS.observed.html;
+DOC_LISTENERS.click.forEach(f => f({ target: { closest: s => s === '[data-ev]' ? { dataset: { ev: 'observed' } } : null } }));
+await flush(); R.details = Object.values(ELS).map(e => e.html || '').join(' ');""", doc)
+        self.assertIn("3 requests recorded, 724 lead review passes, 1 lane review pass, 480 items delivered.", out["R"]["line"])
+        for name, value in (("Lead review passes", 724), ("Lane review passes", 1), ("Reviewer builds ended", 0),
+                            ("Items with delivered code", 480), ("Items with a ship date", 2)):
+            self.assertRegex(out["R"]["details"], rf"{name}</dt>\s*<dd[^>]*>{value}</dd>")
 
     def lane(self):
         c, h = self.connection, "1" * 40

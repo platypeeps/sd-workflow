@@ -5,11 +5,12 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from . import runner, ship, weekly, workflow
+from . import reads, runner, ship, weekly, workflow
 from .database import transaction
 from .writes import (
     PARKED,
@@ -1282,10 +1283,21 @@ def observed_action(connection, action, *, item=None, channel="dashboard"):
 
 
 def metrics(connection, *, now):
+    """The week's observed activity (sd:16702). A review pass is a completed one, counted once; the lane's are its ship
+    receipts', by their start, and its early passes of queued entries (`sd_lib.early_review_key`). An item is delivered
+    as Today says (`today.delivered`: a delivery note with a commit), once however many merges it has; it is shipped by
+    an explicit `shipped_at` alone."""
+    from . import today  # it imports this module
+
     since, until = weekly._week(now)
     actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp >= ? AND timestamp < ?", (since, until)).fetchone()[0]
     reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended >= ? AND ended < ?", (since, until)).fetchone()[0]
-    delivered = connection.execute("SELECT count(*) FROM item WHERE shipped_at >= ? AND shipped_at < ?", (since, until)).fetchone()[0]
+    passes = Counter("lane" if key.endswith(":early") else source
+                     for key, (source, _ruling, found) in reads._review_streams(connection, since, settled=False).items()
+                     for stamp, *_rest in found if since <= stamp < until)
+    delivered = len(today.delivered(connection, now=until, hours=7 * 24, before=until))
+    shipped = connection.execute("SELECT count(*) FROM item WHERE shipped_at >= ? AND shipped_at < ?", (since, until)).fetchone()[0]
     return {"since": since + "Z", "until": until + "Z", "recorded_requests": actions,
-            "finished_review_attempts": reviews, "recorded_deliveries": delivered,
-            "interpretation": "Observed database events. Requests may come from a person or an agent; they do not measure human interventions, time saved or adoption."}
+            "lead_review_passes": passes["lead"], "lane_review_passes": passes["lane"],
+            "finished_review_attempts": reviews, "delivered_items": delivered, "shipped_items": shipped,
+            "interpretation": "Observed database events. A pass is one completed review. An item counts once, and may be both delivered and shipped. Requests may come from a person or an agent; they do not measure human interventions, time saved or adoption."}
