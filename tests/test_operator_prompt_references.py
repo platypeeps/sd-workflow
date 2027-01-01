@@ -1253,7 +1253,7 @@ class SharedDecideAskRecord(unittest.TestCase):
     def test_the_shared_block_holds_the_rules(self):
         text = SHARED.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# "))
-        for phrase in (ROUTINE, "AskUserQuestion", "(Recommended)", "--answers", "veto table",
+        for phrase in (ROUTINE, "AskUserQuestion", "(Recommended)", "--answers", "veto table", "`Waive: <criterion>`",
                        "RESULT: filed <n>, built <n>, asked <n>"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
