@@ -396,6 +396,19 @@ class SharedTransitions(WritingCase):
         with self.assertRaises(WorkflowError):
             change_stage(self.db, self.item, "ready", who="operator")
 
+    def test_the_digest_starts_at_the_standalone_heading(self):
+        """sd:16747: an inline mention or a fenced example above the heading is notes, and moves no digest."""
+        drafted = self.index.read_text()
+        front = drafted.split("## Draft", 1)[0]
+        notes = front + "## Notes\nKeep `## Draft` private.\n```md\n## Draft\nexample\n```\n- ```md\n  ## Draft\n  ```\n"
+        self.gates()
+        self.index.write_text(notes + "\n## Draft \n\nA claim.\n")
+        self.assertEqual(writing._snapshot(piece_state(self.db, self.item)["item"])["digest"], self.digest)
+        self.index.write_text(notes)
+        self.assertEqual(writing._snapshot(piece_state(self.db, self.item)["item"])["digest"], "")
+        with self.assertRaisesRegex(WorkflowError, "no '## Draft' section"):
+            adversarial_brief(self.db, self.item)
+
     def test_correction_is_human_owned_and_invalidates_prior_generation(self):
         self.gates()
         change_stage(self.db, self.item, "ready", who="operator")

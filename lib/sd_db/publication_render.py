@@ -133,10 +133,47 @@ def _embed_image(rel: str, alt: str, piece_dir: str) -> str:
 
 
 def _fence_closer(line: str):
-    opening = re.match(r"^(`{3,}|~{3,})", line)
+    """The pattern that closes the code fence `line` opens, or None; "```x``` marks code" opens none."""
+    opening = re.match(r"^ {0,3}(`{3,}(?!.*`)|~{3,})", line)
     if opening:
         fence = opening.group(1)
-        return re.compile(re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
+        return re.compile(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
+    return None
+
+
+#: The list markers a line opens with, nested ones too: `- `, `1. `, `- - `. Five spaces after one start code.
+_MARKERS = re.compile(r"(?: {0,3}(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?! ))+")
+
+
+def _lines(text: str):
+    """Each line of `text`, and whether it stands outside fenced code.
+
+    A fence may open on a list marker (`- ```md`): it closes at the item's indent, or where the item ends.
+    """
+    closing, inset = None, 0
+    for line in text.split("\n"):
+        flat = line.expandtabs(4)
+        if closing is not None and (not flat.strip() or flat.startswith(" " * inset)):
+            yield line, False
+            if closing.fullmatch(flat[inset:]):
+                closing = None
+        else:
+            marker = _MARKERS.match(flat)
+            inset = marker.end() if marker else 0
+            closing = _fence_closer(flat[inset:])
+            yield line, closing is None
+
+
+def draft_section(document: str) -> str | None:
+    """The prose below the first standalone `## Draft` line outside code, or None without one (sd:16747).
+
+    The gates and the publication read this one; `pages/lib/draft.py` in the writing pack holds the same rule.
+    """
+    text, end = document.replace("\r\n", "\n"), 0
+    for line, prose in _lines(text):
+        end += len(line) + 1
+        if prose and line.rstrip() == "## Draft":
+            return text[end:]
     return None
 
 
@@ -235,7 +272,7 @@ def md_to_html(md: str, piece_dir: str) -> str:
         while i < n:
             cs = lines[i].strip()
             if (not cs or re.match(r"^(#{1,6})\s+", cs)
-                    or re.match(r"^(`{3,}|~{3,})", cs)
+                    or _fence_closer(cs)
                     or re.match(r"^[-*]\s+", cs)
                     or (cs.startswith("|") and i + 1 < n and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()))
                     or cs == "---" or re.match(r"^!\[[^\]]*\]\([^)]+\)$", cs)):
@@ -260,10 +297,10 @@ def build(snapshot, metadata, repo, connection=None):
     title = metadata.get("title")
     if not isinstance(title, str) or not title.strip():
         die("publication needs a title")
-    match = re.search(r"(?ms)^## Draft\s*\n(.*)\Z", snapshot["text"])
-    if not match or not match.group(1).strip():
+    prose = draft_section(snapshot["text"])
+    if not prose or not prose.strip():
         die("publication needs a nonempty Draft section")
-    markdown = match.group(1).strip("\n")
+    markdown = prose.strip("\n")
     tip = metadata.get("tip") or ""
     tip_source = None
     if tip:
