@@ -820,6 +820,22 @@ class TaskCLI(unittest.TestCase):
                 self.call("task", "note", item, words, "--kind", "decision", "--answers", asked)
                 self.assertEqual(self.status(item), "planning")
 
+    def test_an_offered_option_that_starts_with_park_it_parks_the_item(self):
+        """sd:16651: `Park it until ...` was offered and picked, `picks` read the bare label only, and auto-pickup
+        built the item again."""
+        body = ("Keep it out?\nOption: Park it until café #2 opens (Recommended)\nOption: Park it, and file the idea\n"
+                "Option: Park its twin\nOption: Do not park it")
+        for words, status in (
+                (("Park it until café #2 opens (Recommended)",), "parked"), (("park it until café #2 opens",), "parked"),
+                (("Not now", "--option", "Park it until café #2 opens"), "parked"),
+                (("Park it, and file the idea",), "parked"),
+                (("Park its twin",), "planning"), (("Do not park it",), "planning"),
+                (("Park it only if the build fails",), "planning")):  # in words, no offered option
+            with self.subTest(words=words):
+                item = json.loads(self.call("task", "add", "--priority", "3", "Waits", "--json").stdout)["item"]["id"]
+                self.call("task", "note", item, *words, "--kind", "decision", "--answers", self.question(item, body))
+                self.assertEqual(self.status(item), status)
+
     def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
         item, asked = self.sweep_wait()
         self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)

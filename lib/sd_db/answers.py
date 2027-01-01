@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .writes import MARKED
+from .writes import MARKED, parse
 
 #: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options;
 #: `sd_mail_realm_sweep` writes the question from this template.
@@ -26,6 +26,13 @@ def picks(label: str, ruling: str) -> bool:
     CLI's `label: words` form, case aside."""
     return re.fullmatch(re.escape(label) + r"(?: \(recommended\))?(?:: .*)?", MARKED.sub("", ruling.strip()).strip(),
                         re.IGNORECASE | re.DOTALL) is not None
+
+
+def parks(question: str | None, ruling: str) -> bool:
+    """Whether `ruling` picks `Park it`, or an option `question` offers that starts with it, as `Park it until ...`
+    does (sd:16651)."""
+    offered = [MARKED.sub("", option).strip() for option in parse(question or "")[1]]
+    return any(picks(label, ruling) for label in (PARK_IT, *offered) if re.match(PARK_IT + r"\b", label, re.IGNORECASE))
 
 
 def closes_sweep_wait(question: str | None, ruling: str) -> bool:

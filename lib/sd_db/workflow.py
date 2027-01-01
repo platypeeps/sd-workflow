@@ -18,7 +18,7 @@ from datetime import date
 from typing import Any
 
 from . import hygiene, paths, repos, status_notes, tickets, writes
-from .answers import PARK_IT, SWEEP_WAIT_QUESTION, closes_sweep_wait, picks  # noqa: F401 - re-exported
+from .answers import SWEEP_WAIT_QUESTION, closes_sweep_wait, parks  # noqa: F401 - re-exported
 from .database import transaction
 from .errors import SdDbError
 from .lane_rows import LANE_PREFIX, lane_enqueue_order, lane_store, lane_stored
@@ -1821,8 +1821,8 @@ def rule_question(
 
     The sweep's wait question (`SWEEP_WAIT_QUESTION`, sd:13023) also acts on its followup: `Close it` moves the
     followup to done in the same transaction, so a refusal (an open action on it) writes nothing; the next sweep
-    skips a wait it asked about, so the answer is the only close. On any question, `Park it` (`answers.PARK_IT`)
-    parks an open item by hand in the same transaction (sd:15300). The state carries the ruling as `ruling`.
+    skips a wait it asked about, so the answer is the only close. On any question, a `Park it` option
+    (`answers.parks`) parks an open item by hand in the same transaction (sd:15300). The state carries `ruling`.
     """
     from .build_base import hand_park  # noqa: PLC0415 - build_base imports this module
     with transaction(connection):
@@ -1836,7 +1836,7 @@ def rule_question(
                           reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
                                  f"to question #{note}")
             state = item_state(connection, item)
-        elif (held["status"] != "done" and picks(PARK_IT, ruling) and not hand_park(connection, item)
+        elif (held["status"] != "done" and parks(asked["body"], ruling) and not hand_park(connection, item)
               and not held["piece"]):  # a writing piece parks only through its own control, which moves its file
             # By hand, so only Unpark ends it. It replaces a park the build left, which Retry lifts (sd:15493).
             state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"], repark=True)
