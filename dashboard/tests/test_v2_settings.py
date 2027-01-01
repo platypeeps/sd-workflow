@@ -352,11 +352,11 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(doc["restart"], [])
 
     def test_the_install_list_holds_an_unregistered_manifest_leaves_out_registered_ones_and_marks_a_clash(self):
-        top = self.checkout(("demo", {"prefix": "dm", "description": "A demo page.", "dashboard": {"pages": "pages"},
+        top = self.checkout(("demo", {"prefix": "dm", "interface": 2, "description": "A demo page.", "dashboard": {"pages": "pages"},
                                       "config": {"greeting": {"description": "What it says."}}}),
-                            ("clash", {"prefix": "aa"}), ("plain", {"prefix": "pl"}), ("newer", {"prefix": "nw", "interface": 99}))
+                            ("clash", {"prefix": "aa", "interface": 2}), ("plain", {"prefix": "pl", "interface": 2}), ("newer", {"prefix": "nw", "interface": 99}))
         (top / "deeper" / "two").mkdir(parents=True)
-        (top / "deeper" / "two" / "sd-plugin.json").write_text('{"prefix": "dp"}', encoding="utf-8")
+        (top / "deeper" / "two" / "sd-plugin.json").write_text('{"prefix": "dp", "interface": 2}', encoding="utf-8")
         upsert_repo(self.connection, str(self.tmp / "alpha"), remote="git@example.invalid:alpha.git")
         self.connection.commit()
         offered = {Path(a["root"]).name: a for a in self.read()["available"]}
@@ -368,7 +368,7 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(offered["clash"]["why"], f"Not installable: prefix aa is held by {self.tmp / 'alpha'}")
 
     def test_install_runs_sd_plugin_add_and_the_restart_exits_for_relaunch_only_after_it(self):
-        top = self.checkout(("demo", {"prefix": "dm", "description": "A demo page."}))
+        top = self.checkout(("demo", {"prefix": "dm", "interface": 2, "description": "A demo page."}))
         status, _, answer = self.post("/api/settings/restart", {})
         self.assertEqual(status, 409, answer)
         self.assertIn("Nothing to restart for", answer["error"])
@@ -423,9 +423,9 @@ class ThePluginLifecycle(BrowserSession):
         `sd plugin remove aa` takes the earlier one. Each row names its folder, and the route takes no prefix."""
         gamma = self.tmp / "gamma"
         gamma.mkdir()
-        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "gg"}), encoding="utf-8")
+        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "gg", "interface": 2}), encoding="utf-8")
         real_sd("plugin", "add", str(gamma))
-        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "aa"}), encoding="utf-8")
+        (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "aa", "interface": 2}), encoding="utf-8")
         rows = self.read()["installed"]
         self.assertEqual([(p["prefix"], p["root"]) for p in rows if p["prefix"] == "aa"],
                          [("aa", str(self.tmp / "alpha")), ("aa", str(gamma))])
@@ -477,10 +477,10 @@ class ThePluginLifecycle(BrowserSession):
 
     def test_a_checkout_that_hangs_past_its_bound_is_one_row_and_the_others_list(self):
         """The Install list reads each checkout on its own bound: a stalled one is a row that says so, the rest list."""
-        top = self.checkout(("demo", {"prefix": "dm"}))
+        top = self.checkout(("demo", {"prefix": "dm", "interface": 2}))
         stalled = self.tmp / "home" / "repos" / "stalled"
         (stalled / "late").mkdir(parents=True)
-        (stalled / "late" / "sd-plugin.json").write_text('{"prefix": "lt"}', encoding="utf-8")
+        (stalled / "late" / "sd-plugin.json").write_text('{"prefix": "lt", "interface": 2}', encoding="utf-8")
         self.repo("~/repos/stalled")
         self.connection.commit()
         release, glob = __import__("threading").Event(), Path.glob
@@ -595,7 +595,7 @@ class TheBuiltIns(BrowserSession):
         self.verb("remove")
         mine = self.tmp / "mine"
         mine.mkdir()
-        (mine / "sd-plugin.json").write_text(json.dumps({"prefix": "messages"}), encoding="utf-8")
+        (mine / "sd-plugin.json").write_text(json.dumps({"prefix": "messages", "interface": 2}), encoding="utf-8")
         real_sd("plugin", "add", str(mine))
         status, _, answer = self.post("/api/settings/plugins", {"verb": "add", "name": self.root})
         self.assertEqual(status, 400, answer)
@@ -635,7 +635,7 @@ class TheInstallGateRead(unittest.TestCase):
     commits and files that change, which of them run, what the manifest declares, and the versions that may be picked.
     Against a real upstream and its clone under a temporary home; no test reaches a network."""
 
-    MANIFEST = {"prefix": "dm", "description": "A demo page.", "config": {"greeting": {"description": "What it says."}},
+    MANIFEST = {"prefix": "dm", "interface": 2, "description": "A demo page.", "config": {"greeting": {"description": "What it says."}},
                 "kinds": {"note": {}}, "dashboard": {"pages": "pages"},
                 "channels": [{"send": ["bin/demo", "send"]}]}
 
@@ -878,14 +878,14 @@ class TheInstallGateRead(unittest.TestCase):
         for folder in ("alpha", "beta"):
             (self.upstream / folder).mkdir()
             (self.upstream / folder / "page.py").write_text("PAGE = 1\n", encoding="utf-8")
-            (self.upstream / folder / "sd-plugin.json").write_text(json.dumps({"prefix": folder[:1] * 2}), encoding="utf-8")
+            (self.upstream / folder / "sd-plugin.json").write_text(json.dumps({"prefix": folder[:1] * 2, "interface": 2}), encoding="utf-8")
         git(self.upstream, "add", "-A")
         git(self.upstream, "commit", "-q", "-m", "Two")
         git(self.clone, "pull", "-q", "--ff-only")
         entries = [{"root": str(self.clone / folder), "checkout": self.top, "prefix": folder[:1] * 2} for folder in ("alpha", "beta")]
         for pages, code in ((".", ["bb: page.py"]), ("nowhere", None)):
             with self.subTest(pages=pages), mock.patch.object(settings_screen, "_entries", return_value=entries):
-                (self.upstream / "beta" / "sd-plugin.json").write_text(json.dumps({"prefix": "bb", "dashboard": {"pages": pages}}), encoding="utf-8")
+                (self.upstream / "beta" / "sd-plugin.json").write_text(json.dumps({"prefix": "bb", "interface": 2, "dashboard": {"pages": pages}}), encoding="utf-8")
                 git(self.upstream, "commit", "-q", "-a", "-m", "Next")
                 git(self.clone, "fetch", "-q")
                 found = self.preview("update", self.clone / "alpha")
@@ -930,7 +930,7 @@ class TheInstallGateRead(unittest.TestCase):
             (self.upstream / path).parent.mkdir(parents=True, exist_ok=True)
             (self.upstream / path).write_text(text, encoding="utf-8")
         (self.upstream / "sd-plugin.json").write_text(json.dumps({
-            "prefix": "dm", "skills": ["demo-review"], "agents": ["demo-reader"], "bin": ["demo"]}), encoding="utf-8")
+            "prefix": "dm", "interface": 2, "skills": ["demo-review"], "agents": ["demo-reader"], "bin": ["demo"]}), encoding="utf-8")
         git(self.upstream, "add", "-A")
         git(self.upstream, "commit", "-q", "-m", "Second")
         git(self.clone, "fetch", "-q")
@@ -951,14 +951,14 @@ class TheInstallGateRead(unittest.TestCase):
         loose = self.tmp / "loose"
         loose.mkdir()
         channels = [{"send": 42}, {"send": ["bin/ex", 7]}, {"send": ["bin/ex", "send"]}, {}]
-        (loose / "sd-plugin.json").write_text(json.dumps({"prefix": "ex", "channels": channels}), encoding="utf-8")
+        (loose / "sd-plugin.json").write_text(json.dumps({"prefix": "ex", "interface": 2, "channels": channels}), encoding="utf-8")
         problem = "no command: its send is not a list of strings"
         self.assertEqual(self.preview("add", loose)["declares"]["commands"], [problem, problem, "bin/ex send", ""])
 
     def test_a_folder_outside_git_installs_with_a_note_and_has_nothing_to_update(self):
         plain = self.tmp / "plain"
         plain.mkdir()
-        (plain / "sd-plugin.json").write_text(json.dumps({"prefix": "pl"}), encoding="utf-8")
+        (plain / "sd-plugin.json").write_text(json.dumps({"prefix": "pl", "interface": 2}), encoding="utf-8")
         with mock.patch.object(settings_screen, "_head", return_value=(None, None)):  # the temporary folder may sit inside a checkout
             add, update = self.preview("add", plain), self.preview("update", plain)
         self.assertEqual((add["from"], add["to"], add["why"]), (None, None, ""))
@@ -1057,8 +1057,8 @@ class TheInstallGateRun(unittest.TestCase):
         self.upstream = self.tmp / "upstream"
         self.upstream.mkdir()
         git(self.upstream, "init", "-q", "-b", "main")
-        self.first = self.commit("First", **{"alpha/sd-plugin.json": json.dumps({"prefix": "aa"}),
-                                             "beta/sd-plugin.json": json.dumps({"prefix": "bb"})})
+        self.first = self.commit("First", **{"alpha/sd-plugin.json": json.dumps({"prefix": "aa", "interface": 2}),
+                                             "beta/sd-plugin.json": json.dumps({"prefix": "bb", "interface": 2})})
 
     def commit(self, message, **files):
         """One commit upstream that writes `files`; answers its id."""
@@ -1109,7 +1109,7 @@ class TheInstallGateRun(unittest.TestCase):
     def test_a_refused_install_puts_the_clone_and_its_other_plugins_back_where_they_were(self):
         """Installing beta at a picked version moves the clone, and alpha with it, before `sd plugin add` reads beta."""
         clone = self.clone(managed=True)
-        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "configg": {}})})
+        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "interface": 2, "configg": {}})})
         git(clone, "fetch", "-q")
         with self.assertRaises(ValueError) as said:
             plugin_verb({"verb": "add", "name": str(clone / "beta"), "commit": second})
@@ -1117,7 +1117,7 @@ class TheInstallGateRun(unittest.TestCase):
         self.assertIn("outside the closed vocabulary: configg", str(said.exception))
         self.assertTrue(str(said.exception).endswith(f". {clone} is back at {self.first[:12]}."), str(said.exception))
         # An Install that sd takes leaves the clone at the version picked, with both plugins registered.
-        third = self.commit("Third", **{"beta/sd-plugin.json": json.dumps({"prefix": "bb"})})
+        third = self.commit("Third", **{"beta/sd-plugin.json": json.dumps({"prefix": "bb", "interface": 2})})
         git(clone, "fetch", "-q")
         plugin_verb({"verb": "add", "name": str(clone / "beta"), "commit": third})
         self.assertEqual(self.where(clone), (third, ""))
@@ -1127,7 +1127,7 @@ class TheInstallGateRun(unittest.TestCase):
         target = settings_screen.clones_folder() / "example-fresh"
         target.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "clone", "-q", str(self.upstream), str(target)], check=True, capture_output=True)
-        second = self.commit("Second", **{"beta/sd-plugin.json": json.dumps({"prefix": "sd"})})
+        second = self.commit("Second", **{"beta/sd-plugin.json": json.dumps({"prefix": "sd", "interface": 2})})
         git(target, "fetch", "-q")
         with self.assertRaises(ValueError) as said:
             plugin_verb({"verb": "add", "name": str(target / "beta"), "commit": second})
@@ -1159,7 +1159,7 @@ class TheInstallGateRun(unittest.TestCase):
         clone, fresh = self.clone(managed=True), self.fresh(settings_screen.clones_folder() / "example  fresh")
         pinned = self.fresh(settings_screen.clones_folder() / "example-pinned")
         git(pinned, "checkout", "-q", "--detach")
-        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "configg": {}})})
+        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "interface": 2, "configg": {}})})
         for folder, on, follow in ((clone, "main", {}), (clone, "main", {"follow": True}), (fresh, "main", {}),
                                    (fresh, "main", {"follow": True}), (pinned, "", {"follow": True})):
             with self.subTest(folder=folder.name, follow=bool(follow)):
@@ -1179,7 +1179,7 @@ class TheInstallGateRun(unittest.TestCase):
         """sd:15894, the other side: the way back is one stopped Install's. It is not used once that Install registered its
         plugin, once a newer move is in the log, or where the branch holds a commit made since."""
         clone = self.clone(managed=True)
-        second = self.commit("Second", **{"gamma/sd-plugin.json": json.dumps({"prefix": "sd"})})
+        second = self.commit("Second", **{"gamma/sd-plugin.json": json.dumps({"prefix": "sd", "interface": 2})})
         git(clone, "fetch", "-q")
         beta, gamma = ({"verb": "add", "name": str(clone / name), "commit": second} for name in ("beta", "gamma"))
 
@@ -1213,7 +1213,7 @@ class TheInstallGateRun(unittest.TestCase):
         question read the picked plugin's manifest only. A command the commit adds to a sibling was not in it, and
         the pack runs that command with each notice. A sibling's entry names the sibling."""
         clone = self.clone(managed=True)
-        second = self.commit("Second", **{f"{folder}/sd-plugin.json": json.dumps({"prefix": prefix, "channels": [{"send": [f"bin/{folder}", "notify"]}]})
+        second = self.commit("Second", **{f"{folder}/sd-plugin.json": json.dumps({"prefix": prefix, "interface": 2, "channels": [{"send": [f"bin/{folder}", "notify"]}]})
                                           for folder, prefix in (("alpha", "aa"), ("beta", "bb"))})
         git(clone, "fetch", "-q")
         def ask(verb, folder, **more):
@@ -1238,7 +1238,7 @@ class TheInstallGateRun(unittest.TestCase):
         command just as the picked plugin's would."""
         clone = self.clone(managed=True)
         real_sd("plugin", "add", str(clone / "beta"))
-        (self.upstream / "beta" / "plugin.json").write_text(json.dumps({"prefix": "bb", "channels": [{"send": ["bin/beta", "notify"]}]}), encoding="utf-8")
+        (self.upstream / "beta" / "plugin.json").write_text(json.dumps({"prefix": "bb", "interface": 2, "channels": [{"send": ["bin/beta", "notify"]}]}), encoding="utf-8")
         (self.upstream / "beta" / "sd-plugin.json").unlink()
         os.symlink("plugin.json", self.upstream / "beta" / "sd-plugin.json")
         second = self.commit("Second")
@@ -1354,7 +1354,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         self.folder = self.tmp / "data" / "sd-ai-command-pack" / "plugin-repos"
         self.source = self.tmp / "source"
         (self.source / "zeta").mkdir(parents=True)
-        (self.source / "zeta" / "sd-plugin.json").write_text(json.dumps({"prefix": "zt"}), encoding="utf-8")
+        (self.source / "zeta" / "sd-plugin.json").write_text(json.dumps({"prefix": "zt", "interface": 2}), encoding="utf-8")
         git(self.source, "init", "-q", "-b", "main")
         git(self.source, "add", "-A")
         git(self.source, "commit", "-q", "-m", "First")
@@ -1677,7 +1677,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
                 forget = {"verb": "forget", "name": str(target)}
                 manifest = target / "zeta" / "sd-plugin.json"
                 git(target, "update-index", f"--{flag}", "zeta/sd-plugin.json")
-                manifest.write_text(json.dumps({"prefix": "zt", "mine": True}), encoding="utf-8")
+                manifest.write_text(json.dumps({"prefix": "zt", "interface": 2, "mine": True}), encoding="utf-8")
                 with self.assertRaises(ValueError) as said:
                     plugin_verb(forget)
                 self.assertEqual(str(said.exception), f"example-{repo} hides zeta/sd-plugin.json from git status (skip-worktree or "

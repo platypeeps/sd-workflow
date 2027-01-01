@@ -5212,7 +5212,7 @@ class PluginPayloadTests(InstallerHarness):
         (root / "agents").mkdir()
         (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "example", "interface": 1, **manifest}), encoding="utf-8")
+            json.dumps({"prefix": "example", "interface": 2, **manifest}), encoding="utf-8")
         config = self.home / ".config" / "sd-ai-command-pack" / "config.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
@@ -5328,7 +5328,7 @@ class PluginPayloadTests(InstallerHarness):
             self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0, out.getvalue())
             self.assertEqual([path for path in installed if not path.exists()], [], run)
             self.assertIn("kept: a plugin needs another interface", out.getvalue())
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}), encoding="utf-8")
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 2}), encoding="utf-8")
         self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
         self.assertEqual([path for path in installed if path.exists()], [])
 
@@ -5362,7 +5362,7 @@ class PluginPayloadTests(InstallerHarness):
                 self.assertEqual(self.receipt, receipt)
 
         # A key left out is no error: the plugin stopped shipping those files, so they leave.
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}), encoding="utf-8")
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 2}), encoding="utf-8")
         self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
         self.assertEqual([path for path in installed if path.exists() or path.is_symlink()], [])
 

@@ -220,6 +220,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **Fix.** Run `sd plugin list`; then fix the cause its view in Settings, under Plugins, names.
   - Not in the list: `sd plugin add PATH`.
   - A newer interface: update the pack, or run `sd plugin update NAME --commit SHA` with an older commit.
+  - An older interface, or none named: update the plugin. [Interface versions](plugins.md#interface-versions) says what changed.
   - No answer: the plugin's folder is on a disk that is slow or not connected.
 
   Then restart the dashboard.

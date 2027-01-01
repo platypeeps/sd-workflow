@@ -83,7 +83,7 @@ class DbStoreFixture(unittest.TestCase):
         root = self.tmp / "plugin"
         (root / "templates").mkdir(parents=True, exist_ok=True)
         (root / "templates" / "tip.md").write_text(TEMPLATE, encoding="utf-8")
-        manifest = {"prefix": "pp", "interface": 1, "kinds": {"tip": TIP},
+        manifest = {"prefix": "pp", "interface": 2, "kinds": {"tip": TIP},
                     "store": {"driver": driver},
                     "workflow": {"tip": {"status": MAP}} if workflow is None else workflow}
         (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -686,7 +686,7 @@ class Routines(DbStoreFixture):
     def plugin(self, **_: object) -> pathlib.Path:
         root = self.tmp / "plugin"
         root.mkdir(exist_ok=True)
-        manifest = {"prefix": "pp", "interface": 1, "kinds": {"routine": getattr(self, "kind", ROUTINE)},
+        manifest = {"prefix": "pp", "interface": 2, "kinds": {"routine": getattr(self, "kind", ROUTINE)},
                     "store": {"driver": "db"},
                     "workflow": {"routine": {"status": {"active": "done", "paused": "done"}}}}
         (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")

@@ -10,7 +10,7 @@ LOCK_NAME = "sd-plugin.lock"
 #: The plugin interface this pack is at, and the oldest one it still serves (sd:15848): the manifest, the `Page`
 #: contract, the import table and the shared `/ui/` files. `docs/plugins.md`, Interface versions, says when each moves.
 INTERFACE = 2
-INTERFACE_OLDEST = 1
+INTERFACE_OLDEST = 2
 
 # The closed vocabulary a plugin may use to describe one kind (R11-D14). Eight
 # keys, and a ninth is a decision record rather than a commit. The invariant
