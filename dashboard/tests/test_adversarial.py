@@ -435,6 +435,34 @@ class TheOutcome(AdversarialCase):
         self.assertEqual(len(found), adversarial.RECOMMENDATIONS)
         self.assertLessEqual(max(len(one["why"].encode()) for one in found), adversarial.WHY_BYTES + 4)
 
+    def test_a_missing_verdict_is_flagged_and_the_last_tagged_line_is_kept(self):
+        """sd:16707: a result cut short after a tagged line lost that line, which then read as the verdict."""
+        cut = RESULT.split("Confidence: **SPECULATIVE**\n\nDoes the central")[0] + "Confidence: **SPECULATIVE**\n"
+        for line, key, want in (("- **Recommendation:** Say NO. Stop it", "title", "Say NO. Stop it"),
+                                ("Evidence: `a.py:9`: NO.", "evidence", ["`a.py:9`: NO."]),
+                                ("Repo: other", "repo", "other")):
+            with self.subTest(line=line):
+                found, verdict = adversarial.recommendations(f"{cut}\n{line}\n")
+                self.assertEqual((found[-1][key], verdict), (want, ""))
+        for line in ("> Is it safe? NO.", "There is NO test", "It stops. NO test covers", "## 5. Is it safe? NO", "The page"):
+            with self.subTest(line=line):
+                self.assertEqual(adversarial.recommendations(f"{cut}\n{line}\n")[1], "")
+        for line in ("NO", "**NO.** Hypothesis 1 blocks it.", "Should this change merge as it stands: YES",
+                     "Should the item be built as written, NO. Hypothesis 2 blocks it.", "Can it be trusted? **NO** — 1."):
+            with self.subTest(line=line):
+                found, verdict = adversarial.recommendations(f"{cut}\n{line}\n")
+                self.assertEqual(verdict, line)
+                self.assertNotIn(line, found[-1]["why"])
+
+    def test_a_result_cut_short_reads_so_in_the_brief_and_the_note(self):
+        self.result_fixture.write_text(RESULT.split("Does the central")[0] + "Recommendation: Keep this line\n")
+        item, done = self.filed()
+        _, text, _ = self.brief(done["brief"])
+        self.assertIn(f"## Summary\n\n{adversarial.NO_VERDICT}\n", text)
+        self.assertIn("### 4. Keep this line", text.splitlines())
+        [note] = self.comments(item)
+        self.assertTrue(note.endswith(f" {adversarial.NO_VERDICT}"), note)
+
 
 class OneAtATime(AdversarialCase):
     def test_a_second_review_while_one_runs_is_refused_naming_the_first(self):
