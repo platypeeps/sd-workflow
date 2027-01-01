@@ -143,6 +143,10 @@ RUN_ID = re.compile(r"(task|brief|repo|change|deep|source|piece)-[A-Za-z0-9._-]{
 REF = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 #: A line the lenses ask for under each hypothesis, bulleted or bold or neither.
 TAG = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?(Recommendation|Evidence|Repo)(?:\*\*)?\s*:(?:\*\*)?\s*(.*?)\s*$", re.IGNORECASE)
+#: The line every lens ends with: its YES or NO question, answered in capitals, with a reason after it at most. A tagged
+#: line, a quote, a heading or a sentence that only holds the word is no verdict (sd:16707).
+VERDICT = re.compile(r"^(?!\s*[>#])(?:.*[?:.,;—–-])?[\s*_]*(?:YES|NO)\b(?!\s+[a-z])")
+NO_VERDICT = "The result ends with no YES or NO verdict, so it may be cut short."
 #: A line `sd_db.review` refuses in a question's text, as it would read it as the question's own field.
 RESERVED = re.compile(r"^[ \t]*(Option|Subject|Evidence):")
 
@@ -814,21 +818,23 @@ def _plain(text: str) -> str:
     return " ".join(text.replace("**", "").replace("`", "").split())
 
 
-def recommendations(result: str, top: int = RECOMMENDATIONS) -> tuple[list[dict], str]:
-    """The result's titled hypotheses as recommendations, found as `rank.py` finds them, and its verdict line.
+def recommendations(result: str, top: int = RECOMMENDATIONS) -> tuple[list[dict], str, int]:
+    """The result's first `top` titled hypotheses as recommendations, found as `rank.py` finds them, its verdict line,
+    and how many hypotheses it holds in all (sd:16706).
 
     Each is `{heading, title, why, evidence, repo}`: the title is the `Recommendation:` line, else the heading; `why`
     is the rest of the hypothesis, with a line `sd_db.review` would read as a field quoted; `repo` is the `Repo:`
-    line as written, or None. The verdict is the last line, which the last hypothesis holds when nothing follows it.
+    line as written, or None. The verdict is the last line, which the last hypothesis holds when nothing follows it;
+    "" when that line is none (`VERDICT`): a result cut short keeps it in its hypothesis (sd:16707).
     """
     spec = importlib.util.spec_from_file_location("adversarial_gate_rank", RANK)
     rank = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rank)
     lines = result.splitlines()
     filled = [number for number, line in enumerate(lines) if line.strip()]
-    last = filled[-1] if filled else None
-    out = []
-    for first, end in rank.finding_blocks(lines)[:top]:
+    last = filled[-1] if filled and VERDICT.match(lines[filled[-1]]) and not TAG.match(lines[filled[-1]]) else None
+    out, blocks = [], rank.finding_blocks(lines)
+    for first, end in blocks[:top]:
         heading = _cut(_plain(re.sub(r"^#+\s*(?:[0-9]+[.)]\s+)?", "", lines[first])), TITLE_CHARS)
         found = {"heading": heading, "recommendation": None, "evidence": [], "repo": None}
         why = []
@@ -853,7 +859,7 @@ def recommendations(result: str, top: int = RECOMMENDATIONS) -> tuple[list[dict]
         if RESERVED.match(found["title"]):
             found["title"] = "> " + found["title"]
         out.append(found)
-    return out, lines[last].strip() if last is not None else ""
+    return out, lines[last].strip() if last is not None else "", len(blocks)
 
 
 def _repo_of(connection, named: str | None, home: str) -> str:
@@ -877,7 +883,7 @@ def _question(found: dict, subject: str, stem: str) -> dict:
     return {"subject": subject, "text": text, "evidence": found["evidence"], "options": ["Approve", "Reject"]}
 
 
-def _brief_text(document: dict, verdict: str, found: list[dict], batches: list[tuple[int, str]]) -> str:
+def _brief_text(document: dict, verdict: str, found: list[dict], batches: list[tuple[int, str]], total: int) -> str:
     target = f"{document['kind']} {document['target']}"
     named = ", ".join(f"sd:{item} ({repo})" for item, repo in batches) or "none"
     lines = ["---", "review: adversarial", f"run: {document['id']}", f"target: {target}",
@@ -889,8 +895,9 @@ def _brief_text(document: dict, verdict: str, found: list[dict], batches: list[t
              f"- Model: {document['model']} at {document['effort']} effort",
              f"- Review batches: {named}; approve a question there to file its task, reject it to drop it",
              f"- Result as {_engine(document)} wrote it: {document['result']}", "", "## Summary", "",
-             verdict or "The result ends with no verdict line.", "",
-             f"Recommendations: {len(found)}. These are hypotheses for a person to check, not findings.", "",
+             verdict or NO_VERDICT, "",
+             f"Recommendations: {len(found)}" + (f" of {total} ({total - len(found)} deferred: read them in the result above)"
+                                                 if total > len(found) else "") + ". These are hypotheses for a person to check, not findings.", "",
              "## Recommendations", ""]
     for number, one in enumerate(found, 1):
         lines += [f"### {number}. {one['title']}", ""]
@@ -939,7 +946,7 @@ def _file_done(connection, document: dict) -> tuple[dict, str]:
     """A done run's batches, then its brief, which names them: the fields to record and the note's body."""
     from sd_db import repos, review, routine_briefs
 
-    found, verdict = recommendations(Path(document["result"]).read_text(encoding="utf-8", errors="replace"))
+    found, verdict, total = recommendations(Path(document["result"]).read_text(encoding="utf-8", errors="replace"))
     stem, kind, label = _stem(document), document["kind"], document["label"]
     home = repos.row_for(connection, document["repo"])
     if home is None:
@@ -971,7 +978,8 @@ def _file_done(connection, document: dict) -> tuple[dict, str]:
                         "rubric": ["Approve: the finding holds and is worth a task.",
                                    "Reject: it does not hold, or it is not worth the work."],
                         "feeds": f"An approval files the finding as a task in its repo; brief {stem[:200]} lists "
-                                 f"every finding."},
+                                 + (f"the first {len(found)} of {total} findings and links the rest."
+                                    if total > len(found) else "every finding.")},
             "questions": [_question(one, one["subject"], stem) for one in asked]}, who=WHO)
         # A subject the queue rejected in the last 90 days is dropped, not asked again.
         dropped = {entry["subject"]: entry["reason"] for entry in filed["dropped"]}
@@ -980,12 +988,13 @@ def _file_done(connection, document: dict) -> tuple[dict, str]:
             one["dropped"] = dropped.get(one["subject"])
         if filed["item"] is not None:
             batches.append((filed["item"], repo))
-    brief = routine_briefs.add(connection, stem, _brief_text(document, verdict, found, batches),
+    brief = routine_briefs.add(connection, stem, _brief_text(document, verdict, found, batches, total),
                                repo=home["path"], who=WHO)
     titles = "; ".join(f"{number}. {one['heading']}" for number, one in enumerate(found[:TOP], 1))
     body = NOTE.format(model=document["model"], effort=document["effort"], stem=stem, brief=brief["item"],
-                       count=len(found), batches=", ".join(f"sd:{item}" for item, _ in batches) or "none",
-                       titles=titles or "none titled in the result; read the brief")
+                       count=f"{len(found)} of {total} ({total - len(found)} deferred)" if total > len(found) else total,
+                       batches=", ".join(f"sd:{item}" for item, _ in batches) or "none",
+                       titles=titles or "none titled in the result; read the brief") + ("" if verdict else f" {NO_VERDICT}")
     return {"brief": stem, "brief_item": brief["item"], "batches": [item for item, _ in batches]}, body
 
 

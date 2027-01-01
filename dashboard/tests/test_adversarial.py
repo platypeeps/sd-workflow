@@ -422,7 +422,7 @@ class TheOutcome(AdversarialCase):
         self.assertIn("- Not asked: ", text)
 
     def test_parsing_takes_the_tagged_lines_and_quotes_a_reserved_one(self):
-        found, verdict = adversarial.recommendations(RESULT)
+        found, verdict, _ = adversarial.recommendations(RESULT)
         self.assertEqual(verdict, "Does the central conclusion survive hostile reading? NO.")
         self.assertEqual([(one["title"], one["repo"]) for one in found[:2]],
                          [("Add a test that fails before the fix", None),
@@ -431,9 +431,60 @@ class TheOutcome(AdversarialCase):
         self.assertIn("> Subject:", found[1]["why"])
         many = "".join(f"## {n}. Hypothesis {n}\n\n{'x' * 5000}\nEvidence: a\nConfidence: **LIKELY**\n\n"
                        for n in range(1, 41))
-        found, _ = adversarial.recommendations(many)
-        self.assertEqual(len(found), adversarial.RECOMMENDATIONS)
+        found, _, total = adversarial.recommendations(many)
+        self.assertEqual((len(found), total), (adversarial.RECOMMENDATIONS, 40))
         self.assertLessEqual(max(len(one["why"].encode()) for one in found), adversarial.WHY_BYTES + 4)
+
+    def test_a_missing_verdict_is_flagged_and_the_last_tagged_line_is_kept(self):
+        """sd:16707: a result cut short after a tagged line lost that line, which then read as the verdict."""
+        cut = RESULT.split("Confidence: **SPECULATIVE**\n\nDoes the central")[0] + "Confidence: **SPECULATIVE**\n"
+        for line, key, want in (("- **Recommendation:** Say NO. Stop it", "title", "Say NO. Stop it"),
+                                ("Evidence: `a.py:9`: NO.", "evidence", ["`a.py:9`: NO."]),
+                                ("Repo: other", "repo", "other")):
+            with self.subTest(line=line):
+                found, verdict, _ = adversarial.recommendations(f"{cut}\n{line}\n")
+                self.assertEqual((found[-1][key], verdict), (want, ""))
+        for line in ("> Is it safe? NO.", "There is NO test", "It stops. NO test covers", "## 5. Is it safe? NO", "The page"):
+            with self.subTest(line=line):
+                self.assertEqual(adversarial.recommendations(f"{cut}\n{line}\n")[1], "")
+        for line in ("NO", "**NO.** Hypothesis 1 blocks it.", "Should this change merge as it stands: YES",
+                     "Should the item be built as written, NO. Hypothesis 2 blocks it.", "Can it be trusted? **NO** — 1."):
+            with self.subTest(line=line):
+                found, verdict, _ = adversarial.recommendations(f"{cut}\n{line}\n")
+                self.assertEqual(verdict, line)
+                self.assertNotIn(line, found[-1]["why"])
+
+    def test_findings_past_the_cap_are_counted_as_deferred(self):
+        """sd:16706: 33 findings filed 30 and the brief said it lists every finding."""
+        for count, said, feeds in (
+                (0, "Recommendations: 0. These", None), (30, "Recommendations: 30. These", "lists every finding."),
+                (33, "Recommendations: 30 of 33 (3 deferred: read them in the result above). These",
+                 "lists the first 30 of 33 findings and links the rest.")):
+            with self.subTest(count=count):
+                self.result_fixture.write_text("# Review\n\n" + "".join(
+                    f"## {n}. Finding {n} of {count}\n\nConfidence: **LIKELY**\n\n" for n in range(1, count + 1)) + "NO.\n")
+                item, done = self.filed()
+                self.assertEqual(done["filed"], "written", done)
+                _, text, _ = self.brief(done["brief"])
+                self.assertIn(said, text)
+                self.assertIn(f"- Result as codex wrote it: {done['result']}", text.splitlines())
+                self.assertLess(len(text.encode()), 200_000)
+                [note] = self.comments(item)
+                self.assertIn("recommendations: 30 of 33 (3 deferred)," if count == 33 else f"recommendations: {count},", note)
+                if feeds:
+                    [batch] = done["batches"]
+                    held = review.read(self.connection, batch)
+                    self.assertEqual(len(held["questions"]), 30)
+                    self.assertTrue(held["header"]["context"]["feeds"].endswith(feeds), held["header"]["context"])
+
+    def test_a_result_cut_short_reads_so_in_the_brief_and_the_note(self):
+        self.result_fixture.write_text(RESULT.split("Does the central")[0] + "Recommendation: Keep this line\n")
+        item, done = self.filed()
+        _, text, _ = self.brief(done["brief"])
+        self.assertIn(f"## Summary\n\n{adversarial.NO_VERDICT}\n", text)
+        self.assertIn("### 4. Keep this line", text.splitlines())
+        [note] = self.comments(item)
+        self.assertTrue(note.endswith(f" {adversarial.NO_VERDICT}"), note)
 
 
 class OneAtATime(AdversarialCase):

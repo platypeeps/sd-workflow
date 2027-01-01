@@ -52,7 +52,6 @@ from .meter import MeterRefused, latest, sample
 from .migrate import initialise, migrate
 from .reads import (
     AgeBucket,
-    Number,
     ScorecardRow,
     age_histogram,
     backlog_items,
@@ -157,7 +156,6 @@ __all__ = [
     "migrate",
     "MigrationRefused",
     "note_brief",
-    "Number",
     "Provider",
     "read_registry",
     "read_watermark",

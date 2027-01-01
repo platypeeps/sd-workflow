@@ -320,12 +320,30 @@ class TheDocument(Fixture):
         answers = {"usage": dict(kept["usage"], observed="2026-09-06T11:59:00Z"),
                    "numbers": dict(kept["numbers"], observed="2026-09-06T11:58:00Z", stale="git did not answer")}
         with mock.patch.object(usage, "read", side_effect=AssertionError("usage.read ran")), \
-                mock.patch.object(reads, "weekly_numbers", side_effect=AssertionError("weekly_numbers ran")):
+                mock.patch.object(metrics_screen, "weekly_numbers", side_effect=AssertionError("weekly_numbers ran")):
             doc = metrics_screen.document(self.connection, now=NOW, kept=answers.__getitem__)
         self.assertEqual(doc["usage"], answers["usage"])
         self.assertEqual(doc["numbers"], answers["numbers"])
         self.assertEqual(kept["usage"], self.doc()["usage"])
         self.assertEqual(kept["numbers"], self.doc()["numbers"])
+
+    def test_the_activity_reads_the_week_the_kept_numbers_read(self):
+        """sd:16710: the server keeps the numbers for minutes; activity read at the request had another 168 hours."""
+        for at in ("2026-08-30T11:30:00+00:00", "2026-09-06T11:30:00+00:00"):  # in the kept week, and after it
+            item = self.item("Shipped", kind="task")
+            self.connection.execute("UPDATE item SET status = 'done', shipped_at = ? WHERE id = ?", (at, item))
+        kept = {name: metrics_screen.slow(self.connection, name, now="2026-09-06T11:00:00Z") for name in metrics_screen.SLOW}
+        doc = metrics_screen.document(self.connection, now=NOW, kept=kept.__getitem__)
+        rows = {row["key"]: dict(row["inputs"]) for row in doc["numbers"]["rows"]}
+        self.assertEqual(rows["cost_per_shipped"]["week"], "2026-08-30 11:00 to 2026-09-06 11:00 UTC")
+        self.assertEqual((doc["observed"]["since"], doc["observed"]["until"]), ("2026-08-30T11:00:00Z", "2026-09-06T11:00:00Z"))
+        self.assertEqual((rows["cost_per_shipped"]["shipped items"], doc["observed"]["recorded_deliveries"]), ("1", 1))
+
+        def unread(name):
+            raise sqlite3.OperationalError("database is locked")
+
+        failed = metrics_screen.document(self.connection, now=NOW, kept=unread)
+        self.assertEqual(failed["observed"]["until"], NOW)
 
     def test_a_kept_part_with_no_reading_is_its_error_and_a_stale_month_lights_no_lamp(self):
         def kept(name):
@@ -577,11 +595,22 @@ class TheReviewRounds(Fixture):
         """Lead review of build/sd-2459: the page summed the 200 listed rows for its headline; the totals are every
         item's, here 201 at one round and $1 each."""
         costs = {item: {"item": item, "runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1,
-                        "tokens_out": 1, "usd": 1.0} for item in range(1, 202)}
+                        "tokens_out": 1, "usd": 1.0, "unpriced": 0} for item in range(1, 202)}
         with mock.patch.object(reads, "review_costs", return_value=costs):
             reviews = self.doc()["reviews"]
         self.assertEqual((reviews["total"], len(reviews["items"])), (201, metrics_screen.REVIEWS_MAX))
         self.assertEqual((reviews["rounds"], reviews["usd"]), (201, 201.0))
+
+    def test_an_unknown_cost_is_listed_last_and_counted_beside_the_total(self):
+        """sd:16709: an item whose cost no record prices is None, never $0, and the total says what it leaves out."""
+        row = {"runs": 1, "blocking": 1, "clean": 0, "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1}
+        costs = {1: {**row, "item": 1, "usd": None, "unpriced": 2}, 2: {**row, "item": 2, "usd": 3.0, "unpriced": 1}}
+        with mock.patch.object(reads, "review_costs", return_value=costs):
+            reviews = self.doc()["reviews"]
+            self.assertEqual(metrics_screen.snapshot(self.connection, now=NOW)["review_rounds"]["unpriced"], 3)
+        self.assertEqual(([one["item"] for one in reviews["items"]], reviews["usd"], reviews["unpriced"]), ([2, 1], 3.0, 3))
+        with mock.patch.object(reads, "review_costs", return_value={1: costs[1]}):
+            self.assertIsNone(self.doc()["reviews"]["usd"])
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
@@ -2875,6 +2904,43 @@ class TheDeliveryCost(Fixture):
         (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
         self.assertEqual((repo["prs"], repo["phases"]["build"], repo["phases"]["lane"]), (1, None, 4.0))
 
+    def test_a_cost_with_no_price_leaves_the_median_and_is_counted(self):
+        """sd:16709: a pull request no record prices is no $0 sample; one priced in part says so."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, lane=None, built=False)  # nothing priced
+        zone = datetime.timezone.utc
+        every = metrics_screen.delivery_costs(self.connection, now=NOW, zone=zone)["all"]
+        self.assertEqual((every["prs"], every["median"], every["p90"], every["usd"], every["phases"]["lane"]), (1, None, None, None, None))
+        self.delivered(2, build=2.0, lane=None)  # build alone
+        self.delivered(3, build=0.0, lane=0.0)  # free, and known to be
+        every = metrics_screen.delivery_costs(self.connection, now=NOW, zone=zone)["all"]
+        self.assertEqual((every["prs"], every["median"], every["usd"]), (3, 1.0, 2.0))
+        self.assertEqual(every["unpriced"], {"prs": 2, "build": 0, "review": 0, "fix": 0, "lane": 2})
+        self.assertEqual((every["phases"]["lane"], every["medians"]["lane"], every["tokens_in"]), (None, 0.0, 35))
+
+    def test_a_pull_request_with_no_ship_receipt_has_an_unknown_lane_cost(self):
+        """sd:16709: no receipt is no evidence, where a receipt that holds no pass is a known $0."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=1.0)
+        self.delivered(2, built=False)
+        read = lambda: metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["all"]  # noqa: E731
+        self.connection.execute("UPDATE state SET body = json_set(body, '$.passes', json('[]')) WHERE key LIKE 'ship:%'")
+        self.assertEqual([read()[key] for key in ("usd", "median")] + [read()["unpriced"]["lane"]], [1.0, 0.5, 0])
+        self.connection.execute("DELETE FROM state WHERE key LIKE 'ship:%'")
+        every = read()
+        self.assertEqual((every["usd"], every["median"], every["phases"]["lane"], every["unpriced"]["lane"]), (1.0, 1.0, None, 2))
+
+    def test_a_train_keeps_each_member_s_unpriced_count_and_a_run_with_no_cost_row_is_one(self):
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        train = {"train_landed": "train/sd-7"}
+        self.delivered(1, build=1.0, lane=None, commit="7" * 40, train=train)
+        self.delivered(2, build=3.0, commit="8" * 40, train=train)
+        self.connection.execute("DELETE FROM cost WHERE pass = 'ab2'")
+        self.connection.commit()
+        (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
+        self.assertEqual((repo["prs"], repo["usd"], repo["unpriced"]),
+                         (1, 2.0, {"prs": 1, "build": 1, "review": 0, "fix": 0, "lane": 1}))
+
     def test_two_pull_requests_read_their_median_and_the_phase_split_sums_to_the_total(self):
         upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
         self.delivered(1, build=2.0, fix=3.0)  # 2 + 3 + 1 lane = 6
@@ -2941,9 +3007,10 @@ class TheDeliveryCost(Fixture):
         finally:
             self.connection.set_trace_callback(None)
         self.assertEqual((doc["costs"]["repos"][0]["usd"], len(doc["phases"]["rows"])), (10.0, 1))
-        # `_ship_receipts`' own statement: `review_costs` and the review streams reduce the receipts apart.
+        # `_ship_receipts`' own statement: once for `phases` and Costs, once for `review_costs` (sd:16717). The review
+        # streams reduce the receipts apart.
         reads_ = [sql for sql in ran if "key >= 'ship:' AND key < 'ship;' GROUP BY key" in sql]
-        self.assertEqual(len(reads_), 1, reads_)
+        self.assertEqual(len(reads_), 2, reads_)
         self.assertEqual(len([sql for sql in ran if "MAX(id)" in sql and "ship" in sql]), 5)
         plan = " ".join(row[3] for row in self.connection.execute("EXPLAIN QUERY PLAN " + reads_[0]))
         self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)
@@ -3984,6 +4051,12 @@ await flush();"""
              "lane": 0, "rounds": 1, "tokens_in": 1, "tokens_out": 1, "usd": 1.0} for n in range(1, 201)]}
         out = self.run_page("R.line = ELS['rev-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
+        # sd:16709: a run or pass with no price is named in the headline and in its row.
+        doc["reviews"].update(unpriced=3, items=[{**doc["reviews"]["items"][0], "usd": None, "unpriced": 2},
+                                                 {**doc["reviews"]["items"][1], "unpriced": 1}])
+        out = self.run_page("R.line = ELS['rev-line'].textContent; R.body = ELS['rev-body'].html;", doc)["R"]
+        self.assertEqual(out["line"], "201 review rounds across 201 items, $201.00 + 3 unknown.")
+        self.assertEqual(re.findall(r'<td class="num">([^<]*(?:unknown|[$])[^<]*)</td>', out["body"]), ["2 unknown", "$1.00 + 1 unknown"])
 
     def card(self, panel):
         page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
@@ -4104,6 +4177,12 @@ await flush();"""
         again = self.run_page("R.line = ELS['cost-line'].textContent;", doc)
         self.assertEqual(again["R"]["line"], "$5.50 median per pull request, p90 $6.00, over 2 pull requests delivered "
                                            "in 30 days (1 hand-built: lane review cost only).")
+        # sd:16709: the headline and each phase name the pull requests no whole price covers.
+        doc["costs"]["all"].update(hand=0, unpriced={"prs": 1})
+        doc["costs"]["repos"][0].update(unpriced={"prs": 1, "build": 0, "review": 0, "fix": 0, "lane": 1})
+        part = self.run_page("R.line = ELS['cost-line'].textContent; R.body = ELS['cost-body'].html;", doc)["R"]
+        self.assertTrue(part["line"].endswith("delivered in 30 days; 1 of them holds a cost with no price."), part["line"])
+        self.assertIn('<td class="num hide-sm">$2.00 + 1 unknown</td>', part["body"])
         self.assertIn("phased &lt;b&gt;", out["R"]["body"])
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"]),
                          ["2", "$5.50", "$6.00", "$6.00", "—", "$3.00", "$2.00", "214"])
@@ -4395,6 +4474,22 @@ ELS.month.value = ''; ELS.month.listeners.change[0]({ target: ELS.month }); awai
         r = self.run_page("R.windows = ELS.windows.html;", august)["R"]
         self.assertIn("database is locked", r["windows"])
         self.assertNotIn("No current meter reading", r["windows"])
+
+    def test_the_week_names_the_hour_it_starts_and_ends(self):
+        """sd:16710: two dates read as eight days; both ends are the read's own hour, seven days apart."""
+        out = self.run_page("""const at = iso => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+            R.want = `${at('2026-08-30T12:00:00Z')} → ${at('2026-09-06T12:00:00Z')}`;
+            R.line = ELS['observed'].html; R.week = ELS['week-body'].html;""")["R"]
+        self.assertIn(f"Observed {out['want']}:", out["line"])
+        self.assertIn("week 2026-08-30 12:00 to 2026-09-06 12:00 UTC", out["week"])
+
+    def test_a_week_whose_git_histories_were_not_read_shows_no_zero(self):
+        """sd:16712: the fixture's one repository has no checkout, so reverts are unknown, and the row says why."""
+        week = self.run_page("R.week = ELS['week-body'].html;")["R"]["week"]
+        row = re.search(r'<tr data-ev="num:reverts".*?</tr>', week)[0]
+        self.assertIn('<td class="g g-unknown">', row)
+        self.assertIn('<td class="num">—</td>', row)
+        self.assertIn("repositories read 0 of 1 · not read /repos/system</td>", row)
 
     def test_a_week_number_with_no_rows_is_unknown_not_a_measured_zero(self):
         """Operations Usage's rule (test_controls_actions, retired in pack sd:7524): no cost row is not $0.00."""

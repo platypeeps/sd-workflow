@@ -20,13 +20,12 @@ assertion was written against.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
-import subprocess
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
@@ -44,7 +43,6 @@ from .tickets import PULL, UNKNOWN, issue_shadows, shadow_people, ticket_hold
 
 __all__ = [
     "AgeBucket",
-    "Number",
     "ScorecardRow",
     "age_bounds",
     "age_bucket",
@@ -73,7 +71,6 @@ __all__ = [
     "scorecard",
     "status_changes",
     "today_items",
-    "weekly_numbers",
 ]
 
 #: The note kinds a brief carries. Requirement 7: "decisions, proposals,
@@ -632,149 +629,6 @@ def cost_by_bill(
             (json.dumps(dict(caps) if caps else {}), month),
         ).fetchall()
     )
-
-
-@dataclass(frozen=True)
-class Number:
-    """One of the four weekly numbers, with the inputs it was computed from.
-
-    Criterion 15 asks that the inputs are "visible on hover or in a detail
-    view". The dashboard renders the detail view and never the hover, so the
-    inputs travel with the number rather than being recomputed by the face.
-    """
-
-    key: str
-    label: str
-    value: float | None
-    unit: str
-    inputs: tuple[tuple[str, str], ...]
-
-
-def _week(now: str) -> tuple[str, str]:
-    """The seven days ending at `now`, as two dates."""
-    end = _parse(now)
-    return (end - timedelta(days=7)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
-
-
-def _git_log(path: Path, since: str, until: str) -> list[str]:
-    """Commit subjects in a repository's week, or nothing when it cannot be read."""
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(path), "log", "--no-merges",
-             f"--since={since}", f"--until={until}T23:59:59", "--format=%s"],
-            capture_output=True, text=True, timeout=20,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if done.returncode != 0:
-        return []
-    return [line for line in done.stdout.splitlines() if line.strip()]
-
-
-def weekly_numbers(
-    connection: sqlite3.Connection, *, now: str | None = None, repo_paths: list[str] | None = None
-) -> list[Number]:
-    """The four numbers of requirement 6, over items shipped in the week.
-
-    Shipped is `shipped_at` in the week and nothing else: a declined idea, a
-    closed report and a finished task reach `done` and are never shipped, so
-    they are not in the denominator.
-    """
-    stamp = _now(now)
-    since, until = _week(stamp)
-    shipped = list(
-        connection.execute(
-            "SELECT id, title, shipped_at FROM item "
-            " WHERE shipped_at IS NOT NULL AND shipped_at >= ? AND shipped_at <= ? "
-            " ORDER BY shipped_at ASC, id ASC",
-            (since, until + "T23:59:59Z"),
-        ).fetchall()
-    )
-    ids = [row["id"] for row in shipped]
-    count = len(ids)
-
-    usd = None
-    if ids:
-        marks = ",".join("?" * len(ids))
-        usd = connection.execute(
-            f"""
-            SELECT SUM(cost.usd)
-              FROM cost JOIN build ON build.id = cost.build
-             WHERE cost.source IN ('run', 'bound')
-               AND build.item IN ({marks})
-            """,
-            ids,
-        ).fetchone()[0]
-
-    hours: list[float] = []
-    for row in shipped:
-        started = connection.execute(
-            "SELECT MIN(started) FROM build WHERE item = ? AND started IS NOT NULL",
-            (row["id"],),
-        ).fetchone()[0]
-        first, delivered = _parse(started), _parse(row["shipped_at"])
-        if first and delivered and delivered >= first:
-            hours.append((delivered - first).total_seconds() / 3600.0)
-    hours.sort()
-    median = None
-    if hours:
-        middle = len(hours) // 2
-        median = hours[middle] if len(hours) % 2 else (hours[middle - 1] + hours[middle]) / 2
-
-    if repo_paths is None:
-        repo_paths = [
-            row["path"]
-            for row in connection.execute("SELECT path FROM repo ORDER BY path").fetchall()
-        ]
-    subjects: list[tuple[str, str]] = []
-    for path in repo_paths:
-        for subject in _git_log(paths.disk(path), since, until):
-            subjects.append((path, subject))
-    reverts = [pair for pair in subjects if pair[1].startswith("Revert")]
-
-    return [
-        Number(
-            key="cost_per_shipped",
-            label="cost per shipped item",
-            value=(usd / count) if count and usd is not None else None,
-            unit="usd",
-            inputs=(
-                ("shipped items", str(count)),
-                ("run and bound cost", f"{usd:.2f}" if usd is not None else "not recorded"),
-                ("meter rows", "excluded"),
-                ("week", f"{since} to {until}"),
-            ),
-        ),
-        Number(
-            key="commits_per_shipped",
-            label="framework commits per shipped item",
-            value=(len(subjects) / count) if count else None,
-            unit="commits",
-            inputs=(
-                ("commits", str(len(subjects))),
-                ("repositories", str(len(repo_paths))),
-                ("shipped items", str(count)),
-            ),
-        ),
-        Number(
-            key="build_to_merge",
-            label="build to merge",
-            value=median,
-            unit="hours",
-            inputs=(
-                ("items with a build", str(len(hours))),
-                ("statistic", "median"),
-            ),
-        ),
-        Number(
-            key="reverts",
-            label="reverts",
-            value=float(len(reverts)),
-            unit="commits",
-            inputs=tuple((path, subject) for path, subject in reverts[:20])
-            or (("commits whose subject starts with Revert", "none"),),
-        ),
-    ]
 
 
 class OverBudget(SdDbError):
@@ -2099,18 +1953,29 @@ def _receipt_passes(receipt: dict[str, Any]) -> list[Any]:
               and isinstance(restart.get("passes"), list) for each in restart["passes"])]
 
 
-def _pass_cost(each: dict[str, Any]) -> tuple[int, int, float]:
-    """One ship review pass's reviewer cost: input and output tokens and API-equivalent USD, 0 for a figure not held."""
-    tokens_in, tokens_out, usd = 0, 0, 0.0
+def known_usd(usd: float, unpriced: int) -> float | None:
+    """A cost total's dollars (sd:16709): None, never $0, when no price adds to it and `unpriced` runs or passes do."""
+    return usd or (None if unpriced else 0.0)
+
+
+def _pass_cost(each: dict[str, Any]) -> dict[str, Any]:
+    """One ship review pass's reviewer cost: `tokens_in`, `tokens_out` and API-equivalent `usd`, 0 for a figure not
+    held, and `unpriced` (sd:16709), 1 when a reader it asked left no USD figure or it holds no list of readers."""
+    found = {"tokens_in": 0, "tokens_out": 0, "usd": 0.0, "unpriced": 0}
     report = each.get("report")
     outcomes = report.get("outcomes") if isinstance(report, dict) else None
-    for outcome in outcomes if isinstance(outcomes, list) else []:
+    if not isinstance(outcomes, list):
+        return {**found, "unpriced": 1}
+    for outcome in outcomes:
         cost = outcome.get("cost") if isinstance(outcome, dict) else None
-        if isinstance(cost, dict):
-            tokens_in += int(_number(cost.get("input_tokens")))
-            tokens_out += int(_number(cost.get("output_tokens")))
-            usd += _number(cost.get("usd"))
-    return tokens_in, tokens_out, usd
+        cost = cost if isinstance(cost, dict) else {}
+        usd = cost.get("usd")
+        found["tokens_in"] += int(_number(cost.get("input_tokens")))
+        found["tokens_out"] += int(_number(cost.get("output_tokens")))
+        found["usd"] += _number(usd)
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+            found["unpriced"] = 1
+    return found
 
 
 def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
@@ -2131,7 +1996,7 @@ def lane_passes_by_merge(connection: sqlite3.Connection) -> tuple[dict[tuple[str
                                                                     dict[tuple[str, str, str], dict[str, Any]]]:
     """Per merged pull request, from one read of the ship receipts (sd:15852): the review passes of its receipts,
     a build bundle's lane rounds (sd:11155), and their reviewer cost, a delivery's lane cost (sd:11192):
-    `tokens_in`, `tokens_out` and `usd`. Both count every pass, those a restart set aside too.
+    `tokens_in`, `tokens_out`, `usd` and the passes `unpriced`. Both count every pass, those a restart set aside too.
 
     The key is the receipt's `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name
     alone is not one pull request's, as two repositories, or two pull requests in turn, may share it (sd:11225).
@@ -2145,14 +2010,12 @@ def lane_passes_by_merge(connection: sqlite3.Connection) -> tuple[dict[tuple[str
                 and repository and branch and commit):
             continue
         key = (repository, branch, commit)
-        row = costs.setdefault(key, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        row = costs.setdefault(key, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0, "unpriced": 0})
         passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
         reviews[key] = reviews.get(key, 0) + len(passes)
         for each in passes:
-            tokens_in, tokens_out, usd = _pass_cost(each)
-            row["tokens_in"] += tokens_in
-            row["tokens_out"] += tokens_out
-            row["usd"] += usd
+            for name, figure in _pass_cost(each).items():
+                row[name] += figure
     return reviews, costs
 
 
@@ -2187,7 +2050,7 @@ def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]
     return out
 
 
-__all__ += ["bundle_rounds", "lane_passes_by_merge", "run_cost_rows"]
+__all__ += ["bundle_rounds", "known_usd", "lane_passes_by_merge", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:
@@ -2199,7 +2062,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     each pass of the item's ship receipts, those a restart set aside too, and each pass whose recorded closing
     set names it (sd:13131); `lane_blocking`, those whose report blocked (sd:12832). Cost: the build runs' `run`
     and `bound` cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
-    its items. The builder's own review records no cost (sd:10400)."""
+    its items. The builder's own review records no cost (sd:10400). `unpriced` counts the runs and lane passes whose
+    cost is not whole, no record or one with no USD; with no price at all `usd` is None, never $0 (sd:16709)."""
     from .runner import ALONE
 
     wanted = None if items is None else set(items)
@@ -2212,13 +2076,14 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             leads.setdefault(row["parent"] or row["id"], []).append(
                 (row["item"], (row["run_count"] or 0) if alone else None))
     spent = {row["pass"]: row for row in connection.execute(
-        "SELECT pass, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(usd) AS usd FROM cost "
-        "WHERE source IN ('run', 'bound') AND pass IS NOT NULL GROUP BY pass")}
+        "SELECT pass, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(usd) AS usd, "
+        "COUNT(*) > COUNT(usd) AS unpriced FROM cost WHERE source IN ('run', 'bound') AND pass IS NOT NULL GROUP BY pass")}
     out: dict[int, dict[str, Any]] = {}
 
     def entry(item: int) -> dict[str, Any]:
         return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0,
-                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0,
+                                     "unpriced": 0})
 
     prev: sqlite3.Row | None = None
     for run in connection.execute(
@@ -2234,21 +2099,16 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             row["runs"] += 1
             row["blocking"] += blocking
             row["clean"] += int(clean)
+            row["unpriced"] += 1 if cost is None else cost["unpriced"]
             if cost is not None:
                 row["tokens_in"] += cost["tokens_in"] or 0
                 row["tokens_out"] += cost["tokens_out"] or 0
                 row["usd"] += cost["usd"] or 0.0
-    for (body,) in connection.execute(
-            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
+    for receipt in _ship_receipts(connection):
         # Each pass charges the receipt's own item and the co-delivered items its own record names (sd:13131):
         # the receipt keeps only its newest closing sets, so no set says which passes an item received. A pass
         # recorded before sd:13131 names none and charges the receipt's item alone.
-        owner = receipt.get("item") if isinstance(receipt, dict) else None
+        owner = receipt.get("item")
         if type(owner) is not int:
             continue
         for each in _receipt_passes(receipt):
@@ -2259,19 +2119,19 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
                                 if type(number) is int)}
             report = each.get("report")
             blocked = int(isinstance(report, dict) and report.get("status") == "blocking")
-            tokens_in, tokens_out, usd = _pass_cost(each)
+            cost = _pass_cost(each)
             for item in charged:
                 if wanted is not None and item not in wanted:
                     continue
                 row = entry(item)
                 row["lane"] += 1
                 row["lane_blocking"] += blocked
-                row["tokens_in"] += tokens_in
-                row["tokens_out"] += tokens_out
-                row["usd"] += usd
+                for name, figure in cost.items():
+                    row[name] += figure
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
-        row["usd"] = round(row["usd"], 2)
+        usd = known_usd(row["usd"], row["unpriced"])
+        row["usd"] = None if usd is None else round(usd, 2)
     return out
 
 
