@@ -339,8 +339,7 @@ def stop_of(queue: Queue, *, now: bool = False) -> str | None:
     return on_hub(queue, lambda connection: stop_said(connection, now=now), write=False)
 
 
-#: How often a running child's runner asks whether the hub still takes this build (sd:12064), and whether the
-#: operator stopped everything now (sd:16550).
+#: How often a running child's runner asks whether the operator stopped everything now (sd:16550).
 HUB_PROBE_SECONDS = 60.0
 #: The blocker code of an entry that stop ended before its merge: it goes back to its place, with no retry spent.
 BUILDS_STOPPED = "builds_stopped"

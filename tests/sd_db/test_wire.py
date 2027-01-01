@@ -587,16 +587,15 @@ class TheHandshake(ServedCase):
     def test_the_lane_build_checks_see_a_hub_of_another_build(self):
         """Ruling #136189 on build/sd-3780: relaxed read-only opens hid the hub's build from the lane.
 
-        `build_refused` (sd:12064) and `run_hosted` open read-only sessions to learn of a mismatch
-        before a gate runs. Each asks for the build check, so a hub of another build at the same
-        schema still refuses them; an open that does not ask stays relaxed."""
+        `run_hosted` opens a read-only session to learn of a mismatch before a gate runs. It asks
+        for the build check, so a hub of another build at the same schema still refuses it; an open
+        that does not ask stays relaxed."""
         import importlib
         import json
 
         pack = SD.parents[1] / "lib" / "sd_pack"
         with mock.patch("sys.path", [str(pack), *sys.path]):
             # By name: the pack's modules are not on mypy's path for this folder.
-            sd_lane_process = importlib.import_module("sd_lane_process")
             sd_lane_run = importlib.import_module("sd_lane_run")
 
         build = other_build(self.root)
@@ -607,9 +606,6 @@ class TheHandshake(ServedCase):
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"hub": "127.0.0.1", "port": hub.port, "token_file": str(hub.token_file)}))
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            refused = sd_lane_process.build_refused()
-            self.assertIsNotNone(refused)
-            self.assertIn("BuildMismatch", refused)
             ran = sd_lane_run.run_hosted({"HOME": str(home)})
             self.assertEqual(ran["lanes"], [])
             self.assertIn("Nothing ran; the run after the follow runs the lanes", ran.get("skipped", ""))
