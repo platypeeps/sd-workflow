@@ -27,6 +27,10 @@ of the same ledger, so the bars show the month. The trend is each
 provider's spent dollars per day for a week (`reads.spend_days`): a usage
 heartbeat keeps only its newest reading, so it has no days to draw.
 
+The week (`weekly.weekly_numbers`) and the observed activity under it
+(`reporting.metrics`) read the 168 hours up to the read, its last second out
+(sd:16710), in the database and in Git alike; both name the hours they span.
+
 Each part is guarded on its own: one that fails is unknown with its reason,
 and the page reports a partial read. By model sums this month's run cost
 rows per model the run reported (`cost.model`, sd:12593); a row with none

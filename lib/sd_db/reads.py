@@ -22,11 +22,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import subprocess
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
@@ -44,7 +42,6 @@ from .tickets import PULL, UNKNOWN, issue_shadows, shadow_people, ticket_hold
 
 __all__ = [
     "AgeBucket",
-    "Number",
     "ScorecardRow",
     "age_bounds",
     "age_bucket",
@@ -73,7 +70,6 @@ __all__ = [
     "scorecard",
     "status_changes",
     "today_items",
-    "weekly_numbers",
 ]
 
 #: The note kinds a brief carries. Requirement 7: "decisions, proposals,
@@ -632,149 +628,6 @@ def cost_by_bill(
             (json.dumps(dict(caps) if caps else {}), month),
         ).fetchall()
     )
-
-
-@dataclass(frozen=True)
-class Number:
-    """One of the four weekly numbers, with the inputs it was computed from.
-
-    Criterion 15 asks that the inputs are "visible on hover or in a detail
-    view". The dashboard renders the detail view and never the hover, so the
-    inputs travel with the number rather than being recomputed by the face.
-    """
-
-    key: str
-    label: str
-    value: float | None
-    unit: str
-    inputs: tuple[tuple[str, str], ...]
-
-
-def _week(now: str) -> tuple[str, str]:
-    """The seven days ending at `now`, as two dates."""
-    end = _parse(now)
-    return (end - timedelta(days=7)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
-
-
-def _git_log(path: Path, since: str, until: str) -> list[str]:
-    """Commit subjects in a repository's week, or nothing when it cannot be read."""
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(path), "log", "--no-merges",
-             f"--since={since}", f"--until={until}T23:59:59", "--format=%s"],
-            capture_output=True, text=True, timeout=20,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if done.returncode != 0:
-        return []
-    return [line for line in done.stdout.splitlines() if line.strip()]
-
-
-def weekly_numbers(
-    connection: sqlite3.Connection, *, now: str | None = None, repo_paths: list[str] | None = None
-) -> list[Number]:
-    """The four numbers of requirement 6, over items shipped in the week.
-
-    Shipped is `shipped_at` in the week and nothing else: a declined idea, a
-    closed report and a finished task reach `done` and are never shipped, so
-    they are not in the denominator.
-    """
-    stamp = _now(now)
-    since, until = _week(stamp)
-    shipped = list(
-        connection.execute(
-            "SELECT id, title, shipped_at FROM item "
-            " WHERE shipped_at IS NOT NULL AND shipped_at >= ? AND shipped_at <= ? "
-            " ORDER BY shipped_at ASC, id ASC",
-            (since, until + "T23:59:59Z"),
-        ).fetchall()
-    )
-    ids = [row["id"] for row in shipped]
-    count = len(ids)
-
-    usd = None
-    if ids:
-        marks = ",".join("?" * len(ids))
-        usd = connection.execute(
-            f"""
-            SELECT SUM(cost.usd)
-              FROM cost JOIN build ON build.id = cost.build
-             WHERE cost.source IN ('run', 'bound')
-               AND build.item IN ({marks})
-            """,
-            ids,
-        ).fetchone()[0]
-
-    hours: list[float] = []
-    for row in shipped:
-        started = connection.execute(
-            "SELECT MIN(started) FROM build WHERE item = ? AND started IS NOT NULL",
-            (row["id"],),
-        ).fetchone()[0]
-        first, delivered = _parse(started), _parse(row["shipped_at"])
-        if first and delivered and delivered >= first:
-            hours.append((delivered - first).total_seconds() / 3600.0)
-    hours.sort()
-    median = None
-    if hours:
-        middle = len(hours) // 2
-        median = hours[middle] if len(hours) % 2 else (hours[middle - 1] + hours[middle]) / 2
-
-    if repo_paths is None:
-        repo_paths = [
-            row["path"]
-            for row in connection.execute("SELECT path FROM repo ORDER BY path").fetchall()
-        ]
-    subjects: list[tuple[str, str]] = []
-    for path in repo_paths:
-        for subject in _git_log(paths.disk(path), since, until):
-            subjects.append((path, subject))
-    reverts = [pair for pair in subjects if pair[1].startswith("Revert")]
-
-    return [
-        Number(
-            key="cost_per_shipped",
-            label="cost per shipped item",
-            value=(usd / count) if count and usd is not None else None,
-            unit="usd",
-            inputs=(
-                ("shipped items", str(count)),
-                ("run and bound cost", f"{usd:.2f}" if usd is not None else "not recorded"),
-                ("meter rows", "excluded"),
-                ("week", f"{since} to {until}"),
-            ),
-        ),
-        Number(
-            key="commits_per_shipped",
-            label="framework commits per shipped item",
-            value=(len(subjects) / count) if count else None,
-            unit="commits",
-            inputs=(
-                ("commits", str(len(subjects))),
-                ("repositories", str(len(repo_paths))),
-                ("shipped items", str(count)),
-            ),
-        ),
-        Number(
-            key="build_to_merge",
-            label="build to merge",
-            value=median,
-            unit="hours",
-            inputs=(
-                ("items with a build", str(len(hours))),
-                ("statistic", "median"),
-            ),
-        ),
-        Number(
-            key="reverts",
-            label="reverts",
-            value=float(len(reverts)),
-            unit="commits",
-            inputs=tuple((path, subject) for path, subject in reverts[:20])
-            or (("commits whose subject starts with Revert", "none"),),
-        ),
-    ]
 
 
 class OverBudget(SdDbError):

@@ -320,7 +320,7 @@ class TheDocument(Fixture):
         answers = {"usage": dict(kept["usage"], observed="2026-09-06T11:59:00Z"),
                    "numbers": dict(kept["numbers"], observed="2026-09-06T11:58:00Z", stale="git did not answer")}
         with mock.patch.object(usage, "read", side_effect=AssertionError("usage.read ran")), \
-                mock.patch.object(reads, "weekly_numbers", side_effect=AssertionError("weekly_numbers ran")):
+                mock.patch.object(metrics_screen, "weekly_numbers", side_effect=AssertionError("weekly_numbers ran")):
             doc = metrics_screen.document(self.connection, now=NOW, kept=answers.__getitem__)
         self.assertEqual(doc["usage"], answers["usage"])
         self.assertEqual(doc["numbers"], answers["numbers"])
@@ -4395,6 +4395,14 @@ ELS.month.value = ''; ELS.month.listeners.change[0]({ target: ELS.month }); awai
         r = self.run_page("R.windows = ELS.windows.html;", august)["R"]
         self.assertIn("database is locked", r["windows"])
         self.assertNotIn("No current meter reading", r["windows"])
+
+    def test_the_week_names_the_hour_it_starts_and_ends(self):
+        """sd:16710: two dates read as eight days; both ends are the read's own hour, seven days apart."""
+        out = self.run_page("""const at = iso => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+            R.want = `${at('2026-08-30T12:00:00Z')} → ${at('2026-09-06T12:00:00Z')}`;
+            R.line = ELS['observed'].html; R.week = ELS['week-body'].html;""")["R"]
+        self.assertIn(f"Observed {out['want']}:", out["line"])
+        self.assertIn("week 2026-08-30 12:00 to 2026-09-06 12:00 UTC", out["week"])
 
     def test_a_week_number_with_no_rows_is_unknown_not_a_measured_zero(self):
         """Operations Usage's rule (test_controls_actions, retired in pack sd:7524): no cost row is not $0.00."""

@@ -8,7 +8,7 @@ The page is the built-in plugin `plugins/metrics` (sd:16362); it holds no data. 
   of the same ledger. `?month=` names another month (pack sd:7524).
 - `trend`: each provider's spent dollars per day for the last week
   (`reads.spend_days`, sd:14281); its `window` is the vendor window the week lamps read.
-- `numbers`: the week's four numbers (`reads.weekly_numbers`).
+- `numbers`: the week's four numbers (`weekly.weekly_numbers`).
 - `scorecard`: the providers this month (`reads.scorecard`).
 - `age`: open items by days in their current status (`reads.age_histogram`).
 - `observed`: observed workflow activity (`reporting.metrics`).
@@ -78,6 +78,7 @@ from sd_db import build, lane_rows, provider_controls, reads, registry, reportin
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 from sd_db.waste_reads import repo_fix_rounds
+from sd_db.weekly import weekly_numbers
 
 from . import pack_module, plugin_budget, waste_screen
 from .queue_screen import READ_FAILURES
@@ -195,7 +196,7 @@ def _trend(connection, today):
 
 def _numbers(connection, now):
     return {"error": "", "rows": [{"key": n.key, "label": n.label, "value": n.value, "unit": n.unit, "inputs": [list(i) for i in n.inputs]}
-                                  for n in reads.weekly_numbers(connection, now=now)]}
+                                  for n in weekly_numbers(connection, now=now)]}
 
 
 def _scorecard_rows(rows):
