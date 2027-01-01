@@ -17,8 +17,9 @@ again. A failed list names its reason and draws no row.
 This machine (sd:16666) comes next: `sd.builder_sandbox`, on or off for the
 unattended builders this machine starts. It has the same read and the same
 post, but the pack keeps it in this machine's `config.json`, so it has no
-shared row. The next builder that starts reads it; one that runs keeps what it
-started with. A stored value that is neither `on` nor `off` shows as it is, and
+shared row. The section names the machine, and unset shows as off. Each builder
+reads it at its start, a build's next fix round too; one that runs keeps what
+it started with. A stored value that is neither `on` nor `off` shows as it is, and
 a choice replaces it.
 
 Dashboard (sd:5109) holds the lists other pages read, one workflow database

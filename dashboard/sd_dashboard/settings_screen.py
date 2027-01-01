@@ -52,6 +52,8 @@ import sys
 import threading
 from pathlib import Path, PurePosixPath
 
+from sd_db.ship import this_host
+
 from . import pack_call, pack_library
 
 __all__ = ["FLEET", "available", "document", "pending", "request", "request_list", "request_plugin", "request_plugins",
@@ -94,8 +96,9 @@ FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "s
          "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard",
          "run_limit", "preview")
 
-#: The `sd.*` keys of this machine alone that the page sets (sd:16666): the sandbox of the builders it starts.
-MACHINE = ("builder_sandbox",)
+#: The `sd.*` keys of this machine alone that the page sets, each with what unset reads as (sd:16666): the sandbox of
+#: the builders it starts.
+MACHINE = {"builder_sandbox": "off"}
 
 #: Plain names for the deep review's settings, where the key's last word is not one.
 DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at once"}
@@ -504,7 +507,8 @@ def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
 
 def _core() -> dict:
     listed = pack_call("sd_main_config", "config_values", "sd")
-    return {"fleet": [_row(key, listed[key]) for key in FLEET], "machine": [_row(key, listed[key]) for key in MACHINE]}
+    return {"fleet": [_row(key, listed[key]) for key in FLEET], "host": this_host(),
+            "machine": [{**_row(key, listed[key]), "default": default} for key, default in MACHINE.items()]}
 
 
 def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
@@ -539,9 +543,9 @@ def _unset_hint(name: str) -> str:
 def request(payload) -> object:
     """`POST /api/settings/fleet {key, value, before}`: the write `sd config set` makes, or `ValueError` (400) before it."""
     key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
-    if (set(payload) != {"key", "value", "before"} or key not in FLEET + MACHINE or not isinstance(value, str)
+    if (set(payload) != {"key", "value", "before"} or key not in (*FLEET, *MACHINE) or not isinstance(value, str)
             or not (before is None or isinstance(before, str))):
-        raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join(FLEET + MACHINE)}.")
+        raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join((*FLEET, *MACHINE))}.")
     value = value.strip()
     if key in FLEET and (not value or value.startswith("-")):  # a machine key has no shared row to unset
         raise ValueError(_unset_hint(f"sd.{key}"))

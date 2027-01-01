@@ -264,6 +264,21 @@ class TheMachineSwitch(BrowserSession):
             self.assertEqual((self.read()["value"], self.read()["source"]), (value, "file"))
         self.assertIsNone(setting(self.home, "sd.builder_sandbox"))
 
+    def test_it_names_this_machine_what_unset_reads_as_and_when_a_change_applies(self):
+        with mock.patch.object(settings_screen, "this_host", return_value="alpha-mac", create=True):
+            self.assertEqual(settings_screen.document(now="2026-12-31T12:00:00+00:00").get("host"), "alpha-mac")
+        self.assertEqual(self.read().get("default"), "off")
+        self.assertIn("A change applies to each builder started after it, a build's next fix round too; "
+                      "a running builder keeps what it started with.", self.read()["description"])
+
+    def test_a_write_without_the_pages_sign_in_is_refused(self):
+        """A sandboxed builder reaches the dashboard's port: it must not turn its own sandbox off."""
+        self.hold("on")
+        for headers in ({"Cookie": ""}, {"X-SD-CSRF": ""}, {"X-SD-CSRF": "0" * 64}):
+            status, _, answer = self.post("/api/settings/fleet", {"key": "builder_sandbox", "value": "off", "before": "on"}, **headers)
+            self.assertEqual(status, 403, (headers, answer))
+        self.assertEqual(self.lib.core_setting("builder_sandbox"), "on")
+
     def test_a_switch_changed_since_the_page_read_it_is_a_409_and_stays(self):
         self.hold("on")
         for before in (None, "off"):
@@ -2372,20 +2387,24 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["R"]["out"], "Saved")
 
     def test_this_machines_switch_is_a_section_of_its_own_and_saves_as_a_fleet_key_does(self):
-        """sd:16666: a stored value that is neither choice is shown as it is, not as the first choice, which reads as on."""
-        for value, first in ((None, "unset"), ("yes", "yes")):
-            row = {"key": "builder_sandbox", "value": value, "source": "file", "description": "Sandbox.", "choices": ["on", "off"]}
+        """sd:16666: a stored value that is neither choice is shown as it is, not as the first choice, which reads as on.
+        Unset shows the value it reads as, off; a stored value that is no text is not unset, so it shows no choice."""
+        both = '<option value="on">on</option><option value="off">off</option>'
+        for value, source, options in ((None, "default", '<option value="on">on</option><option value="off" selected>off</option>'),
+                                       (None, "file", f'<option value="" selected disabled>unset</option>{both}'),
+                                       ("yes", "file", f'<option value="" selected disabled>yes</option>{both}')):
+            row = {"key": "builder_sandbox", "value": value, "source": source, "description": "Sandbox.", "choices": ["on", "off"], "default": "off"}
             out = self.run_page("R.list = ELS.machine.html; R.note = ELS['machine-note'].textContent;"
                                 " fire('change', { dataset: { key: 'builder_sandbox' }, value: 'on' }); await flush();"
                                 " R.out = ELS['f-builder_sandbox-out'].textContent;",
                                 self.answer(f"[200, {{ key: 'builder_sandbox', value: 'on', was: {json.dumps(value)}, database: false }}]",
-                                            {**FLEET_DOC, "machine": [row]}))
-            self.assertIn(f'<option value="" selected disabled>{first}</option><option value="on">on</option><option value="off">off</option>', out["R"]["list"])
+                                            {**FLEET_DOC, "host": "alpha-mac", "machine": [row]}))
+            self.assertIn(f">{options}</select>", out["R"]["list"])
             self.assertIn("sd.builder_sandbox", out["R"]["list"])
             self.assertNotIn("builder_sandbox", out["list"])
             self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "builder_sandbox", "value": "on", "before": value}, 64]])
             self.assertEqual(out["R"]["out"], "Saved")
-        self.assertEqual(out["R"]["note"], "The machine this dashboard runs on; each other machine keeps its own. A change saves at once.")
+        self.assertEqual(out["R"]["note"], "For alpha-mac, the machine this dashboard runs on; each other machine keeps its own. A change saves at once.")
 
     def test_a_replaced_value_that_differs_from_the_shown_one_is_named(self):
         out = self.run_page(self.CHANGE + " R.out = ELS['f-copilot_review-out'].textContent;",
