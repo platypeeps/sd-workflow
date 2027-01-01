@@ -216,7 +216,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### A command needs its plugin
 
-- **You see.** `sd skill list`, `sd skill-adopt` or `sd votes list` says `ships with the skills plugin, which is not registered here (sd plugin add)`, or names the hoa plugin. Skills is not in the sidebar.
+- **You see.** `sd skill list`, `sd skill-adopt` or `sd votes list` says `ships with the skills plugin, which is not registered here (sd plugin add)`, or names the hoa plugin. Skills is not in the sidebar, and `/skills` says `the page ships with the skills plugin`.
 - **Why.** These commands and the Skills page moved from the pack to the public plugin repository. A machine that had them before has to register the plugin once.
 - **Fix.** Clone or update `https://github.com/platypeeps/sd-plugins`. Then run `sd plugin add PATH/skills`, or `sd plugin add PATH/hoa` for `sd votes`, and restart the dashboard.
 - **Check.** `sd skill list` or `sd votes list` answers, and Skills is in the sidebar.

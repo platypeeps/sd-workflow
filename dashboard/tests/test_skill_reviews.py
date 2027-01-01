@@ -62,6 +62,15 @@ class SkillReviews(BrowserSession):
         self.assertEqual((status, body), (200, {"builds": []}))
         self.assertEqual(asked, [(7, [1, 2], "0" * 64, "dashboard")])
 
+    def test_the_skills_page_names_its_plugin_without_it(self):
+        for path in ("/skills", "/skills?view=usage"):
+            with self.subTest(path=path):
+                status, _, body = self.request(path, headers={"Cookie": self.cookie})
+                self.assertEqual(status, 404)
+                self.assertIn("ships with the skills plugin", body)
+                self.assertIn("sd plugin add", body)
+        self.assertIn("Nothing at /skillsets.", self.request("/skillsets", headers={"Cookie": self.cookie})[2])
+
     def test_details_offers_apply_proposals_through_the_route(self):
         js = (Path(server.__file__).parent / "v2" / "static" / "task-details.js").read_text(encoding="utf-8")
         for text in ("id: 'item.apply'", "`/api/skill-reviews/${t.id}/apply`", "sd skill apply"):
