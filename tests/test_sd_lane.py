@@ -14035,10 +14035,23 @@ class ShipProcess(Lane):
         self.assertIn("started", log.read_text(encoding="utf-8"))
 
 
-    def test_a_hub_that_refuses_this_build_stops_the_prepare_at_once(self) -> None:
-        """sd:12064. A hub migration mid-gate: the satellite's gate ran 43 min, then lost its result at the hub
-        write, twice, and follow waited behind it. A probe that hears the hub refuse this build ends the
-        child's group and answers hub_unavailable, so the entry goes back and follow runs now."""
+    def test_a_hub_that_refuses_this_build_lets_the_prepare_end_by_itself(self) -> None:
+        """sd:16630. A probe ended a satellite's prepare when a pack merge moved the hub's build, so a gate
+        longer than the gap between two merges never finished. `sd-ship` meets the refusal at its own next
+        write and hands its gate pass over there (sd:11885), so the runner keeps the child's answer."""
+        from sd_db import remote
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "sd-ship").write_text("import time\ntime.sleep(1.5)\nprint('{\"ok\": true}')\n", encoding="utf-8")
+        refused = remote.BuildMismatch("build", "0000aaaa", "1111bbbb")
+        with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.1), \
+                mock.patch("sd_db.database.connect", side_effect=refused) as asked:
+            answer = sd_lane_process.default_ship(["-C", str(self.repo), "prepare"], self.tmp / "logs/step.log")
+        self.assertEqual(answer, {"ok": True})
+        self.assertTrue(asked.called, "no probe ran, so the test shows nothing")
+
+    def test_a_stop_now_ends_what_the_prepare_started(self) -> None:
+        """sd:16550, sd:3480: the stop ends the child's whole group, a gate's own children among them."""
         fake, child = self.tmp / "bin", self.tmp / "child.pid"
         fake.mkdir()
         (fake / "sd-ship").write_text(
@@ -14046,13 +14059,10 @@ class ShipProcess(Lane):
             "spawned = subprocess.Popen(['sleep', '60'])\n"
             f"pathlib.Path({str(child)!r}).write_text(str(spawned.pid))\n"
             "time.sleep(60)\n", encoding="utf-8")
-        started = time.monotonic()
-        with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.2), \
-                patch_family(sd_lane, "build_refused", lambda: "BuildMismatch: hub build cced8d43"):
-            answer = sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 50)
-        self.assertLess(time.monotonic() - started, 30)
-        self.assertTrue(sd_lane.answered_hub_fault(answer), answer)
-        self.assertIn("BuildMismatch", answer["error"])
+        with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.5), \
+                patch_family(sd_lane, "stopped_now", lambda: "every build is stopped" if child.exists() else None):
+            answer = sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 50, stoppable=True)
+        self.assertEqual(answer["error"], "every build is stopped")
         pid = int(child.read_text(encoding="utf-8"))
         for _ in range(50):
             try:
@@ -14071,7 +14081,6 @@ class ShipProcess(Lane):
         (fake / "sd-ship").write_text("import sys, time\ntime.sleep(60 if 'prepare' in sys.argv else 1)\n"
                                       "print('{\"ok\": true}')\n", encoding="utf-8")
         with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.1), \
-                patch_family(sd_lane, "build_refused", lambda: None), \
                 patch_family(sd_lane, "stopped_now", lambda: "every build is stopped"):
             started = time.monotonic()
             prepared = sd_lane_process.default_ship(["-C", str(self.repo), "prepare"], self.tmp / "logs/prepare.log")
@@ -14108,8 +14117,7 @@ class ShipProcess(Lane):
         said.assert_called_once()
 
     def test_a_hub_that_answers_lets_the_prepare_run(self) -> None:
-        with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.05), \
-                patch_family(sd_lane, "build_refused", lambda: None), mock.patch.dict(os.environ, self.environ):
+        with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.05), mock.patch.dict(os.environ, self.environ):
             answer = sd_lane.ship_process(["-C", str(self.repo), "lane", "list"], self.tmp / "logs/step.log", 120)
         self.assertEqual((answer["ok"], answer["entries"]), (True, []))
 
