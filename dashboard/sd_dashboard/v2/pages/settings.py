@@ -13,7 +13,8 @@ from . import Api, Page
 def _read(read):
     from ... import settings_screen
 
-    return {**settings_screen.document(now=read.now, connection=read.connection), **settings_screen.rows(read.connection)}
+    doc = {**settings_screen.document(now=read.now, connection=read.connection), **settings_screen.rows(read.connection)}
+    return {**doc, "host": "the sample"} if read.machine else doc  # a sample names no real machine (sd:15849)
 
 
 def _set(payload, principal):
