@@ -27,6 +27,14 @@ of the same ledger, so the bars show the month. The trend is each
 provider's spent dollars per day for a week (`reads.spend_days`): a usage
 heartbeat keeps only its newest reading, so it has no days to draw.
 
+The week (`weekly.weekly_numbers`) and the observed activity under it
+(`reporting.metrics`) read the 168 hours up to the read, its last second out
+(sd:16710), in the database and in Git alike; both name the hours they span.
+The server keeps the week for minutes, and the activity reads the kept week's
+own hours, so the two always cover the same ones.
+Reverts and commits name how many repositories' histories they read and which
+were not; with none read both are unknown, never 0 (sd:16712).
+
 Each part is guarded on its own: one that fails is unknown with its reason,
 and the page reports a partial read. By model sums this month's run cost
 rows per model the run reported (`cost.model`, sd:12593); a row with none
@@ -69,7 +77,10 @@ showed no such rise, so the page does not list them.
 
 Review quality (sd:11190) leads with one line per
 metric, each table in a closed details block. Review rounds counts each
-item's build and lane rounds and their cost. Reviewer accuracy takes each
+item's build and lane rounds and their cost. A run or pass with no price on
+record counts as unknown there and in Cost per pull request, never as $0: a
+partly priced total reads `$x + n unknown`, and a pull request with no price
+at all is in no median (sd:16709). Reviewer accuracy takes each
 blocking finding a reviewer first raised in the last 30 days, once per
 review stream: the lead's branch reviews and the lane's ship receipts
 (`reads.reviewer_accuracy`). A finding is rejected or filed when the
@@ -89,16 +100,13 @@ filed) over raised in the last 30 days, by severity, its lead and lane
 reviews together. An open finding is in neither number. A reviewer with no
 ruled finding shows no figure. The figure changes no order.
 
-The observed line under The week counts the last seven days and today, in UTC
-(sd:16702, `reporting.metrics`). Lead and lane review passes are
-completed reviews from the streams Reviewer accuracy reads; the lane's early
+The observed line under The week (sd:16702) counts lead and lane review
+passes, completed reviews from the streams Reviewer accuracy reads; the lane's early
 review of a queued entry is a lane pass. A build run that rules on a review
 records it again, and that record adds no pass. An item is delivered by
 Today's Delivered rule, once however many merges it has; a close by hand
 delivers nothing. Details adds the reviewer builds that ended and the items
-with a ship date (`shipped_at`), which a publication has. Retention drops a
-quiet branch's older lead records after seven days, so the first day can
-read low.
+with a ship date (`shipped_at`), which a publication has.
 
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area

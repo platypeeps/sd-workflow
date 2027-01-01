@@ -365,8 +365,9 @@ def _build_followup(note: sqlite3.Row) -> bool:
 
 
 def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, now: str | None,
-            hours: int) -> list[dict]:
-    """Every item closed or merged in the last `hours`, newest first, with its `pr` and `commit` or None.
+            hours: int, before: str | None = None) -> list[dict]:
+    """Every item closed or merged in the last `hours`, newest first, with its `pr` and `commit` or None. With `before`,
+    UTC text to the second, no note from then on is read: a later landing hides none in the window (sd:16702).
 
     `at` is its newest closing note's time, which `sd today`'s Delivered and its window read. `landed` is the time of
     its newest note that carries the delivery, or None: a later close by hand moves `at`, not the day it landed
@@ -377,12 +378,12 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
         f"""
         SELECT note.item, note.body, note.timestamp, item.title, item.repo
           FROM note JOIN item ON item.id = note.item
-         WHERE substr(note.timestamp, 1, 19) >= ? AND {where}
+         WHERE substr(note.timestamp, 1, 19) >= ? AND (? IS NULL OR substr(note.timestamp, 1, 19) < ?) AND {where}
            AND ((note.kind = 'status_change' AND {_moved_to('done')})
              OR (note.kind = 'comment' AND note.body LIKE 'Code delivery %'))
          ORDER BY note.id DESC
         """,
-        (cutoff.strftime("%Y-%m-%dT%H:%M:%S"), *values),
+        (cutoff.strftime("%Y-%m-%dT%H:%M:%S"), before, before, *values),
     ).fetchall()
     found: dict[int, dict] = {}
     for row in rows:
@@ -401,7 +402,7 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
 
 
 def delivered(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
-              now: str | None = None, hours: int = 24) -> list[dict]:
+              now: str | None = None, hours: int = 24, before: str | None = None) -> list[dict]:
     """Items a merged PR or a verified delivery landed in the last `hours`, newest first:
     `pr`, `commit`, `at` (its newest closing note) and `landed` (when it landed).
 
@@ -409,7 +410,7 @@ def delivered(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     `Code delivery` note. An item closed by hand has neither and is
     `closed_by_hand`'s, so a bulk close is not a screen of rows.
     """
-    return [row for row in _closed(connection, repos, now, hours) if row["commit"]]
+    return [row for row in _closed(connection, repos, now, hours, before) if row["commit"]]
 
 
 def closed_by_hand(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,

@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from . import reads, runner, ship, workflow
+from . import reads, runner, ship, weekly, workflow
 from .database import transaction
 from .writes import (
     PARKED,
@@ -1289,17 +1289,15 @@ def metrics(connection, *, now):
     an explicit `shipped_at` alone."""
     from . import today  # it imports this module
 
-    since, until = reads._week(now)
-    upper = until + "T23:59:59Z"
-    actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended BETWEEN ? AND ?", (since, upper)).fetchone()[0]
+    since, until = weekly._week(now)
+    actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp >= ? AND timestamp < ?", (since, until)).fetchone()[0]
+    reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended >= ? AND ended < ?", (since, until)).fetchone()[0]
     passes = Counter("lane" if key.endswith(":early") else source
                      for key, (source, _ruling, found) in reads._review_streams(connection, since, settled=False).items()
-                     for stamp, *_rest in found if since <= stamp <= upper)
-    # Eight days back reaches the first day's midnight at any hour of `now`.
-    delivered = sum(since <= row["landed"] <= upper for row in today.delivered(connection, now=now, hours=8 * 24))
-    shipped = connection.execute("SELECT count(*) FROM item WHERE shipped_at BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    return {"since": since, "until": until, "recorded_requests": actions,
+                     for stamp, *_rest in found if since <= stamp < until)
+    delivered = len(today.delivered(connection, now=until, hours=7 * 24, before=until))
+    shipped = connection.execute("SELECT count(*) FROM item WHERE shipped_at >= ? AND shipped_at < ?", (since, until)).fetchone()[0]
+    return {"since": since + "Z", "until": until + "Z", "recorded_requests": actions,
             "lead_review_passes": passes["lead"], "lane_review_passes": passes["lane"],
             "finished_review_attempts": reviews, "delivered_items": delivered, "shipped_items": shipped,
             "interpretation": "Observed database events. A pass is one completed review. An item counts once, and may be both delivered and shipped. Requests may come from a person or an agent; they do not measure human interventions, time saved or adoption."}

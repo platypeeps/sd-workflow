@@ -935,6 +935,77 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[later]["lane"], found[later]["rounds"]), (1, 1))
         self.assertNotIn(later, reads.review_costs(self.db, [other]))
 
+    def test_the_ship_receipts_are_read_through_their_own_key_range(self):
+        """sd:16717: one reader takes the newest checkpoint of each `ship:` key, skips what does not parse, and never
+        searches the other checkpoints; a filtered read answers as the full one does."""
+        lead, other, bystander = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                                  for title in ("Lead", "Co-delivered", "Bystander"))
+
+        def receipt(key, *usd, **more):
+            record_state(self.db, "checkpoint", key=key, body={"item": lead, "branch": "b", "protocol": 1, "passes": [
+                {"closing": [lead, other], "report": {"outcomes": [{"cost": {"usd": each}}]}} for each in usd], **more})
+
+        receipt("ship:a", 1.0)
+        receipt("ship:a", 1.0, 2.0)  # the same key again: the newest counts, once
+        receipt("ship:b", 4.0)
+        receipt("ship:bad-item", 8.0, item="x")
+        receipt("shipwreck", 16.0, item=bystander)
+        for key, body in (("ship:text", "not json"), ("ship:list", "[1]"), ("ship:null", "null")):
+            record_state(self.db, "checkpoint", key=key, body="x")
+            self.db.execute("UPDATE state SET body = ? WHERE key = ?", (body, key))
+        ran: list[str] = []
+        self.db.set_trace_callback(ran.append)
+        full = reads.review_costs(self.db)
+        self.db.set_trace_callback(None)
+        self.assertEqual({item: (row["lane"], row["usd"]) for item, row in full.items()}, {lead: (3, 7.0), other: (3, 7.0)})
+        for item in (lead, other, bystander):
+            self.assertEqual(reads.review_costs(self.db, [item]), {key: row for key, row in full.items() if key == item})
+        (read,) = [sql for sql in ran if "'checkpoint'" in sql]
+        plan = " ".join(row[3] for row in self.db.execute("EXPLAIN QUERY PLAN " + read))
+        self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)
+
+    def test_a_cost_with_no_price_is_counted_and_never_read_as_free(self):
+        """sd:16709: 31 measured cost rows held tokens and no USD, and each sum read them as $0."""
+        def lane(*costs):
+            return {"report": {"outcomes": [{"cost": cost} for cost in costs]}}
+
+        priced, free, bare = ({"input_tokens": 5, "output_tokens": 2, "usd": usd} for usd in (0.5, 0, None))
+        for name, runs, passes, want in (
+                ("fully priced", [1.25], [lane(priced)], (1.75, 0)),
+                ("explicitly free", [0.0], [lane(free)], (0.0, 0)),
+                ("all missing", [None], [lane(bare), lane(None), {"head": "a"}], (None, 4)),
+                ("mixed", [1.25, None], [lane(priced, bare), lane({**priced, "usd": "0.5"}), lane(priced)], (2.25, 3)),
+                ("no reader asked", [], [lane()], (0.0, 0))):
+            with self.subTest(name):
+                item = create_item(self.db, kind="task", title=name, repo="/example/repo", status="done")
+                lead = self.build(item)
+                for usd in runs:
+                    self.build_run(lead, rounds=1, usd=usd, tokens=(100, 10))
+                    if usd is None:
+                        self.db.execute("INSERT INTO cost (timestamp, role, build, pass, tokens_in, tokens_out, usd, source) "
+                                        "VALUES (?, 'author', ?, ?, 100, 10, NULL, 'run')", (NOW, lead, f"run{self.runs}"))
+                commit = f"{item:040d}"
+                record_state(self.db, "checkpoint", key=f"ship:{item}", body={
+                    "item": item, "passes": passes, "repository": "example/repo", "branch": "b", "merge_commit": commit})
+                found = reads.review_costs(self.db, [item])[item]
+                self.assertEqual((found["usd"], found["unpriced"]), want)
+                costs = [outcome["cost"] for each in passes for outcome in each.get("report", {}).get("outcomes", [])
+                         if outcome["cost"]]
+                self.assertEqual((found["tokens_in"], found["lane"], found["runs"]),
+                                 (100 * len(runs) + 5 * len(costs), len(passes), len(runs)))
+                merged = reads.lane_passes_by_merge(self.db)[1]["example/repo", "b", commit]
+                self.assertEqual(merged["unpriced"], want[1] - runs.count(None))
+
+    def test_a_run_with_no_cost_row_or_one_bare_row_is_not_whole(self):
+        item = create_item(self.db, kind="task", title="Built", repo="/example/repo", status="done")
+        lead = self.build(item)
+        self.build_run(lead, usd=2.0)
+        self.build_run(lead)
+        self.assertEqual([reads.review_costs(self.db)[item][key] for key in ("usd", "unpriced")], [2.0, 1])
+        self.db.execute("INSERT INTO cost (timestamp, role, build, pass, usd, source) VALUES (?, 'author', ?, 'run1', NULL, 'bound')",
+                        (NOW, lead))
+        self.assertEqual([reads.review_costs(self.db)[item][key] for key in ("usd", "unpriced")], [2.0, 2])
+
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:
     `adjudicator_binding` hashes `sd_db/ship.py` byte for byte, so a
