@@ -250,5 +250,85 @@ class Retention(BackupCase):
         self.assertEqual((directory / "added").read_bytes(), b"never hashed")
 
 
+class SameDayNames(BackupCase):
+    """A same-day name that retention freed never makes the newest backup the oldest (sd:16742)."""
+
+    DAY = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def take(self, minutes, **kwargs):
+        return backup.run(home=self.home, when=self.DAY + timedelta(minutes=minutes), **kwargs)
+
+    def reused(self):
+        """A root an older build left: the bare name freed, then taken again by the newest run."""
+        first, *rest = [self.take(minute) for minute in range(3)]
+        shutil.rmtree(first.directory)
+        with patch.object(backup, "_dated_directory", lambda root, when: first.directory):
+            return [*rest, self.take(3)]
+
+    @hub_only
+    def test_28_runs_in_a_day_each_keep_their_own_backup_and_the_latest_restores(self):
+        taken = []
+        for minute in range(28):
+            taken.append(self.take(minute, keep=24))
+            self.assertTrue(taken[-1].directory.is_dir(), f"run {minute + 1}: {taken[-1].directory.name}")
+        root = backup.backup_root(self.home)
+        self.assertEqual({path: backup._taken_at(path) for path in root.iterdir()},
+                         {taken[minute].directory: self.DAY + timedelta(minutes=minute) for minute in range(4, 28)})
+        newest = backup.restore_newest([root], home=self.home)
+        self.assertEqual((newest.snapshot, newest.taken_at),
+                         (taken[-1].directory, self.DAY + timedelta(minutes=27)))
+
+    @hub_only
+    def test_a_name_goes_past_the_day_s_highest_across_gaps_and_the_next_day_starts_bare(self):
+        root = backup.backup_root(self.home)
+        for name in ("2026-01-01.2", "2026-01-01.10", "2026-01-01.notes", "2025-12-31.40"):
+            (root / name).mkdir(parents=True)
+        (root / "2026-01-01.11").symlink_to(self.home / "missing")
+        self.assertEqual(self.take(0).directory.name, "2026-01-01.12")
+        self.assertEqual(self.take(24 * 60).directory.name, "2026-01-02")
+
+    @hub_only
+    def test_a_count_prune_orders_by_checkpoint_where_a_name_was_reused(self):
+        older, newer, newest = self.reused()
+        self.assertEqual(newest.directory.name, "2026-01-01")
+        self.assertEqual(backup.prune(backup.backup_root(self.home), 1), [older.directory, newer.directory])
+        self.assertTrue(newest.directory.is_dir())
+
+    @hub_only
+    def test_a_clock_set_back_does_not_remove_the_backup_the_run_took(self):
+        ahead = [self.take(minute) for minute in (60, 61)]
+        latest = self.take(0, keep=2)
+        self.assertEqual(latest.removed, [ahead[0].directory])
+        self.assertTrue(latest.directory.is_dir())
+
+    @hub_only
+    def test_a_backup_replaced_after_it_was_dated_stays(self):
+        older, newer, newest = self.reused()
+        real = backup._taken_at
+
+        def replaced(path):
+            taken = real(path)
+            if path == older.directory:
+                recopy = self.home / "recopy"
+                shutil.copytree(path, recopy)
+                shutil.rmtree(path)
+                recopy.rename(path)
+            return taken
+
+        with patch.object(backup, "_taken_at", replaced):
+            self.assertEqual(backup.prune(backup.backup_root(self.home), 1), [newer.directory])
+        self.assertTrue(older.directory.is_dir())
+        self.assertTrue(newest.directory.is_dir())
+
+    @hub_only
+    def test_a_run_whose_directory_is_gone_reports_no_backup(self):
+        def emptied(root, newest):
+            shutil.rmtree(newest)
+            return [], []
+
+        with patch.object(backup, "compress_older", emptied), self.assertRaisesRegex(BackupError, "is gone"):
+            self.take(0)
+
+
 if __name__ == "__main__":
     unittest.main()
