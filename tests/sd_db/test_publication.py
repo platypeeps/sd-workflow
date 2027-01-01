@@ -218,7 +218,7 @@ class Publication(WritingCase):
 
     def tip(self, stage, used_by=None):
         """A tip row as the `db` driver keeps it; no vault note."""
-        (self.repo / "sd-plugin.json").write_text(json.dumps({"prefix": "sdw", "store": {"driver": "db"}}))
+        (self.repo / "sd-plugin.json").write_text(json.dumps({"prefix": "sdw", "interface": 2, "store": {"driver": "db"}}))
         self.tip_row(stage, used_by)
         update_piece_metadata(self.db, self.item, {"tip": "A tip"}, who="operator")
 

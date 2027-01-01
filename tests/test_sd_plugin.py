@@ -132,7 +132,7 @@ class PluginFixture(unittest.TestCase):
 
         root = self.tmp / folder
         root.mkdir(parents=True, exist_ok=True)
-        body: dict[str, object] = {"prefix": "pp", "interface": 1}
+        body: dict[str, object] = {"prefix": "pp", "interface": PACK.INTERFACE}
         body.update(manifest)
         (root / "sd-plugin.json").write_text(json.dumps(body), encoding="utf-8")
         return root
@@ -186,7 +186,7 @@ class AddTests(PluginFixture):
         self.assertIsNone(self.listed()[0].get("pages"))
         (root / "pages").mkdir()
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "pp", "dashboard": {"pages": "pages"}}), encoding="utf-8"
+            json.dumps({"prefix": "pp", "interface": PACK.INTERFACE, "dashboard": {"pages": "pages"}}), encoding="utf-8"
         )
         self.assertEqual(self.listed()[0]["pages"], str(root / "pages"))
 
@@ -197,7 +197,7 @@ class AddTests(PluginFixture):
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
         for prefix in ("sd", "build"):
             with self.subTest(prefix=prefix):
-                (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix}), encoding="utf-8")
+                (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "interface": PACK.INTERFACE}), encoding="utf-8")
                 self.assertIn("reserved by the backbone", self.listed()[0].get("manifestError", ""))
 
     def test_an_unreadable_root_is_reported_rather_than_hidden(self) -> None:
@@ -297,7 +297,7 @@ class InterfaceTests(PluginFixture):
         self.serves(1, 2)
         unnamed = self.plugin("unnamed", prefix="qq")
         (unnamed / "sd-plugin.json").write_text('{"prefix": "qq"}', encoding="utf-8")
-        for root, said in ((self.plugin(), ""), (unnamed, "names no `interface`, so it reads as 1")):
+        for root, said in ((self.plugin(interface=1), ""), (unnamed, "names no `interface`, so it reads as 1")):
             with self.subTest(root=root.name):
                 code, err = self.added(root)
                 self.assertEqual(code, 0)
@@ -307,11 +307,11 @@ class InterfaceTests(PluginFixture):
                 self.assertIn("docs/plugins.md, Interface versions", err)
                 self.assertIn(said, err)
 
-    def test_a_plugin_on_interface_1_registers_with_a_warning(self) -> None:
-        """sd:16369: 1 still loads, by the pack's own versions: `sd_dashboard.research_slides` is replaced, not removed."""
-        code, err = self.added(self.plugin(interface=1))
-        self.assertEqual(code, 0)
-        self.assertIn("written for interface 1 and this pack is at interface 2, which still serves it", err)
+    def test_a_plugin_on_interface_1_refuses(self) -> None:
+        """sd:16633: by the pack's own versions, as `sd_dashboard.research_slides` is gone."""
+        code, _ = self.added(self.plugin(interface=1))
+        self.assertIn("written for interface 1 and this pack serves 2 to 2. Update the plugin", str(code))
+        self.assertFalse(self.config_path.exists())
 
     def test_each_built_in_names_the_packs_interface(self) -> None:
         for manifest in sorted((SD.parents[1] / "plugins").glob("*/sd-plugin.json")):
@@ -319,8 +319,8 @@ class InterfaceTests(PluginFixture):
                 self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["interface"], PACK.INTERFACE)
 
     def test_an_interface_the_pack_dropped_refuses_and_names_the_guide(self) -> None:
-        self.serves(2, 2)
-        code, _ = self.added(self.plugin())
+        self.serves(3, 3)
+        code, _ = self.added(self.plugin(interface=2))
         self.assertIn("docs/plugins.md, Interface versions", str(code))
         self.assertIn("Update the plugin", str(code))
         self.assertFalse(self.config_path.exists())
@@ -343,7 +343,7 @@ class InterfaceTests(PluginFixture):
         self.plugin("newer", interface=PACK.INTERFACE + 1, hologram={"panels": []}, dashboard={"holograms": True})
         entries = self.sd.described([str(good), str(newer)])
         self.assertEqual([("interfaceError" in e, "manifestError" in e, "dashboardError" in e, e["interface"]) for e in entries],
-                         [(False, False, False, 1), (True, False, False, PACK.INTERFACE + 1)])
+                         [(False, False, False, PACK.INTERFACE), (True, False, False, PACK.INTERFACE + 1)])
         self.assertEqual(records.rules_for("tip", home=self.tmp / "home", entries=entries).prefix, "qq")
         listed = self.run_sd("plugin", "list")
         self.assertIn("interface: ", next(line for line in listed.stdout.splitlines() if line.startswith("pp ")))
@@ -409,7 +409,7 @@ class RefusalTests(PluginFixture):
     def test_a_missing_prefix_refuses(self) -> None:
         root = self.tmp / "np"
         root.mkdir()
-        (root / "sd-plugin.json").write_text('{"interface": 1}', encoding="utf-8")
+        (root / "sd-plugin.json").write_text('{"interface": PACK.INTERFACE}', encoding="utf-8")
         self.assert_refused("plugin", "add", str(root), because="declares no `prefix`")
 
     def test_a_malformed_prefix_refuses(self) -> None:
@@ -732,7 +732,7 @@ class KindTests(PluginFixture):
         kind = dict(WELL_FORMED_KIND)
         kind["sections"] = {"order": ["Body"], "template": "templates/linked.md"}
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "pp", "kinds": {"tip": kind}}), encoding="utf-8")
+            json.dumps({"prefix": "pp", "interface": PACK.INTERFACE, "kinds": {"tip": kind}}), encoding="utf-8")
         result = self.run_sd("plugin", "add", str(root))
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("outside the plugin checkout", result.stderr)
@@ -769,7 +769,7 @@ class KindTests(PluginFixture):
         kind = dict(WELL_FORMED_KIND)
         kind["sections"] = {"order": ["Body"], "template": "templates/one.md"}
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "pp", "kinds": {"tip": kind}}), encoding="utf-8")
+            json.dumps({"prefix": "pp", "interface": PACK.INTERFACE, "kinds": {"tip": kind}}), encoding="utf-8")
         result = self.run_sd("plugin", "add", str(root))
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("sections.template", result.stderr)
@@ -1183,7 +1183,7 @@ class ConfigTests(PluginFixture):
         root = self.configured()
         self.assertEqual(self.run_sd("config", "set", "pp.google_account", "work").returncode, 0)
         (root / "sd-plugin.json").write_text(json.dumps(
-            {"prefix": "pp", "config": {"drive_writing_folder": {"description": "d"}}}),
+            {"prefix": "pp", "interface": PACK.INTERFACE, "config": {"drive_writing_folder": {"description": "d"}}}),
             encoding="utf-8")
         done = self.run_sd("config", "list", "pp")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2379,7 +2379,7 @@ class LifecycleTests(PluginFixture):
         return self.run_sd(*args, stdin=stdin)
 
     def break_beta(self) -> str:
-        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "configg": {}})
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": PACK.INTERFACE, "configg": {}})
         return self.push("beta goes bad")
 
     def environ(self) -> dict[str, str]:
@@ -2390,7 +2390,7 @@ class LifecycleTests(PluginFixture):
         old = self.head()
         self.assertEqual({e["prefix"]: (e["checkout"], e["head"]) for e in self.listed()},
                          {"aa": (str(self.checkout), old), "bb": (str(self.checkout), old)})
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.", "config": ConfigTests.DECLARED})
         new = self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 0, updated.stderr)
@@ -2419,7 +2419,7 @@ class LifecycleTests(PluginFixture):
         return code, out.getvalue(), err.getvalue()
 
     def alpha_moves(self, message: str = "alpha moves") -> str:
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.",
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.",
                                             "config": ConfigTests.DECLARED})
         (self.work / "alpha" / "page.py").write_text("one\ntwo\n", encoding="utf-8")
         return self.push(message)
@@ -2505,7 +2505,7 @@ class LifecycleTests(PluginFixture):
         self.registered()
         for message in ("alpha moves", "alpha moves again"):
             with self.subTest(message):
-                self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": message,
+                self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": message,
                                                     "config": ConfigTests.DECLARED})
                 new = self.push(message)
                 updated = self.run_sd("plugin", "update", "aa")
@@ -2519,7 +2519,7 @@ class LifecycleTests(PluginFixture):
         self.git("add", "-A", cwd=self.checkout)
         self.git("commit", "--quiet", "-m", "local work", cwd=self.checkout)
         mine = self.head()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.", "config": ConfigTests.DECLARED})
         self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2531,12 +2531,12 @@ class LifecycleTests(PluginFixture):
         """`--commit` pins the checkout, detached; a later update without `--commit` has no branch to
         follow, so it refuses with the remedy instead of moving to `origin/HEAD`."""
         self.registered()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.", "config": ConfigTests.DECLARED})
         pin = self.push("alpha moves")
         pinned = self.run_sd("plugin", "update", "aa", "--commit", pin)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertEqual((self.head(), self.branch()), (pin, ""), "a pin is a detached HEAD")
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves again.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves again.", "config": ConfigTests.DECLARED})
         self.push("alpha moves again")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2552,7 +2552,7 @@ class LifecycleTests(PluginFixture):
         pinned = self.run_sd("plugin", "update", "aa", "--commit", "HEAD")
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertEqual((self.head(), self.branch()), (old, ""), "a pin is a detached HEAD")
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.", "config": ConfigTests.DECLARED})
         self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2563,9 +2563,9 @@ class LifecycleTests(PluginFixture):
         """Lane review of sd:12211: `--commit HEAD` detached HEAD, a stale committed lock refused it, and the
         refusal had no earlier commit to go back to, so it left HEAD detached. A refusal after the checkout
         moved puts the branch back."""
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         self.assertEqual(self.run_sd("plugin", "lock", str(self.work / "alpha")).returncode, 0)
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves.", "config": ConfigTests.DECLARED})
         new = self.push("alpha's lock goes stale")
         self.git("pull", "--quiet", cwd=self.checkout)
         self.registered()
@@ -2616,7 +2616,7 @@ class LifecycleTests(PluginFixture):
                 f"PAGE = Page(section='Page {prefix}', routes=('/{prefix}',), html='{prefix}.html', item='sd:15785',\n"
                 f"            api=(Api('/api/{prefix}/x', _x),))\n", encoding="utf-8")
             (pages / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title>", encoding="utf-8")
-            self.manifest(self.work / name, {"prefix": prefix, "interface": 1, "config": ConfigTests.DECLARED,
+            self.manifest(self.work / name, {"prefix": prefix, "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED,
                                              "dashboard": {"pages": "pages"}})
         self.push("each plugin gets a page")
         self.git("pull", "--quiet", cwd=self.checkout)
@@ -2712,7 +2712,7 @@ class LifecycleTests(PluginFixture):
                            ({"channels": [{"id": "phone", "label": "Phone", "send": "bin/push {title}"}]},
                             "bb: channel 'phone': `send` is a list of arguments")):
             with self.subTest(block=block):
-                self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, **block})
+                self.manifest(self.work / "beta", {"prefix": "bb", "interface": PACK.INTERFACE, **block})
                 self.push("beta goes bad")
                 updated = self.run_sd("plugin", "update", "aa")
                 self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2725,7 +2725,7 @@ class LifecycleTests(PluginFixture):
         """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""
         self.registered()
         old = self.head()
-        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "skills": ["sd-gone"]})
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": PACK.INTERFACE, "skills": ["sd-gone"]})
         self.push("beta lists a skill it does not ship")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2765,7 +2765,7 @@ class LifecycleTests(PluginFixture):
         cut-off one and went back past a plugin registered after it. Only an update's own journal, which a
         finished update ends, names a way back."""
         self.registered()
-        gamma = {"interface": 1, "config": ConfigTests.DECLARED}
+        gamma = {"interface": PACK.INTERFACE, "config": ConfigTests.DECLARED}
         self.manifest(self.work / "gamma", {**gamma, "prefix": "gg"})
         self.push("gamma arrives")
         self.assertEqual(self.run_sd("plugin", "update").returncode, 0)
@@ -2861,7 +2861,7 @@ class LifecycleTests(PluginFixture):
     def test_a_dirty_checkout_refuses_before_it_moves(self) -> None:
         self.registered()
         old = self.head()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves."})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": PACK.INTERFACE, "description": "Moves."})
         self.push("alpha moves")
         (self.checkout / "notes.txt").write_text("scratch\n", encoding="utf-8")
         updated = self.run_sd("plugin", "update", "aa")
@@ -3131,7 +3131,7 @@ class LifecycleTests(PluginFixture):
         """Review of sd:12087: a manifest edited after registration took another plugin's prefix; removing it
         cleared that plugin's settings. A prefix two registered roots name keeps its settings."""
         self.with_rows()
-        self.manifest(self.beta, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(self.beta, {"prefix": "aa", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertNotIn("[y/N]", removed.stderr)
@@ -3145,7 +3145,7 @@ class LifecycleTests(PluginFixture):
         change a whole update refuses. It reads the prefix at the commit it would go back to."""
         self.registered()
         old = self.head()
-        self.manifest(self.work / "beta", {"prefix": "cc", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "beta", {"prefix": "cc", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         new = self.push("beta renames its prefix")
         whole = self.run_sd("plugin", "update", "aa")
         self.assertEqual(whole.returncode, 1, whole.stdout)
@@ -3170,7 +3170,7 @@ class LifecycleTests(PluginFixture):
                                                        "bb": {"drive_writing_folder": "beta's"}}})
         kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
         self.assertEqual(kept.returncode, 0, kept.stderr)
-        self.manifest(self.beta, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(self.beta, {"prefix": "aa", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertEqual(self.config().get("config"), {"aa": {"drive_writing_folder": "kept"}})
@@ -3186,7 +3186,7 @@ class LifecycleTests(PluginFixture):
         kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
         self.assertEqual(kept.returncode, 0, kept.stderr)
         gamma = self.tmp / "gamma"
-        self.manifest(gamma, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(gamma, {"prefix": "aa", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         self.assertEqual(self.run_sd("plugin", "add", str(gamma)).returncode, 0)
         self.assertEqual(self.run_sd("config", "set", "aa.google_account", "gamma").returncode, 0)
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
@@ -3216,7 +3216,7 @@ class LifecycleTests(PluginFixture):
         kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertIn("kept 2 settings for aa", kept.stdout)
-        self.manifest(self.alpha, {"prefix": "aa", "interface": 1,
+        self.manifest(self.alpha, {"prefix": "aa", "interface": PACK.INTERFACE,
                                    "config": {"drive_writing_folder": {"description": "another plugin's folder"}}})
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
@@ -3292,7 +3292,7 @@ class LifecycleTests(PluginFixture):
         The journal names every commit the update moved to, so B still reads as cut off."""
         self.registered()
         old = self.head()
-        self.manifest(self.work / "beta", {"prefix": "cc", "interface": 1, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "beta", {"prefix": "cc", "interface": PACK.INTERFACE, "config": ConfigTests.DECLARED})
         self.push("beta renames its prefix")
         self.cut_off()
         (self.checkout / ".git" / "info" / "exclude").write_text("alpha/local.json\n", encoding="utf-8")
@@ -3317,7 +3317,7 @@ class LifecycleTests(PluginFixture):
             with self.subTest(prefix=prefix):
                 self.write_config({**self.config(), "plugins": [str(self.alpha), str(self.beta)],
                                    "plugin_prefixes": {str(self.alpha): "aa", str(self.beta): prefix}})
-                self.manifest(self.beta, {"prefix": prefix, "interface": 1})
+                self.manifest(self.beta, {"prefix": prefix, "interface": PACK.INTERFACE})
                 removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
                 self.assertEqual(removed.returncode, 0, removed.stderr)
                 self.assertNotIn("[y/N]", removed.stderr)

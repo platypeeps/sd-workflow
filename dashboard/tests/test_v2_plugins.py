@@ -79,7 +79,7 @@ class ThePluginPages(BrowserSession):
         """A fixture plugin `prefix` serving `route`, registered through the real `sd plugin add`."""
         root = self.tmp / prefix
         (root / "pages" / "static").mkdir(parents=True)
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "interface": 2, "dashboard": {"pages": "pages"}}), encoding="utf-8")
         (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
                                                      encoding="utf-8")
         (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
@@ -154,7 +154,7 @@ class ThePluginPages(BrowserSession):
         self.assertIn('window.SHELL_INSTALLED = [{"id": "bad", "label": "bad"}, {"id": "ex", "label": "Example"}, {"id": "help", "label": "help"}];', body)
         root = self.tmp / "named"
         self.register("named", "A Page", "/named")
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "named", "name": "Demo Tools", "dashboard": {"pages": "pages"}}), encoding="utf-8")
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "named", "interface": 2, "name": "Demo Tools", "dashboard": {"pages": "pages"}}), encoding="utf-8")
         plugins.install()
         self.assertEqual(plugins.menu(), [{"id": "bad", "label": "bad"}, {"id": "named", "label": "Demo Tools"},
                                           {"id": "ex", "label": "Example"}, {"id": "help", "label": "help"}])
@@ -221,7 +221,7 @@ class ThePluginPages(BrowserSession):
         self.register("acme", "Acme", "/acme", AREA.format(area='Area(icon="map", realm="acme")').replace("Example Area", "Acme")
                       .replace("/ex/area", "/acme").replace("ex.html", "acme.html"))
         manifest = self.tmp / "ex" / "sd-plugin.json"
-        manifest.write_text(json.dumps({"prefix": "ex", "dashboard": {"pages": "pages"},
+        manifest.write_text(json.dumps({"prefix": "ex", "interface": 2, "dashboard": {"pages": "pages"},
                                         "config": {"area": {"description": "The area the page sits under"},
                                                    "repos": {"description": "The area's checkouts"}}}), encoding="utf-8")
         plugins.install()
