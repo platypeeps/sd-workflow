@@ -81,7 +81,7 @@ class NotifyFixture(unittest.TestCase):
     def plugin(self, folder: str, prefix: str, channels: object = None) -> pathlib.Path:
         root = self.tmp / folder
         root.mkdir(parents=True, exist_ok=True)
-        body: dict[str, object] = {"prefix": prefix, "interface": 1}
+        body: dict[str, object] = {"prefix": prefix, "interface": 2}
         if channels is not None:
             body["channels"] = channels
         (root / "sd-plugin.json").write_text(json.dumps(body), encoding="utf-8")

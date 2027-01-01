@@ -3043,7 +3043,7 @@ def _planned(
         argv = [] if reason or provider.url else provider_argv(provider, root, workdir)
         target = f"POST {sd_registry.endpoint(provider)}" if provider.url else ""
         planned.append({"backend": provider.name, "argv": argv, "endpoint": target, "would_run": not reason, "reason": reason or "",
-                        "stdin": prompt if argv and provider.reader == "codex-json" else None})
+                        "stdin": prompt + sd_review_lenses.read_probe("<a new word each run>")[1] if argv and provider.reader == "codex-json" else None})
     return planned
 
 

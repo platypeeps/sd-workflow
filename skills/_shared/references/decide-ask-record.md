@@ -24,6 +24,7 @@ Option: <b>' --kind question
 - That check reads a command from its first word: enter a checkout with `cd <checkout>`, a command of its own, then run the command without `-C`.
 - Ask one question per `AskUserQuestion` call: one or two lines of context, your recommended option first, marked "(Recommended)". With no such tool, ask it as a numbered text question.
 - Record each answer at once: `sd task note N "<ruling>" --kind decision --answers <note>`. A bare decision leaves the question waiting.
+- A ruling that drops or changes a `Done when:` point adds `Waive: <criterion>` on a line of its own, with that point's exact text, or edits the item text before the build starts: the review reads the item text, so the old point blocks the build. `skills/sd-ship/references/delivery.md` in the sd-workflow checkout has the form.
 - With no operator present, file each question and skip the asking; it waits on the dashboard.
 - End the run with a veto table of the routine rulings and the steps taken unasked: item, ruling, reason. The operator vetoes a row by saying its item, or with Reverse on Decide.
 

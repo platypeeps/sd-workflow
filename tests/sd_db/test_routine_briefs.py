@@ -610,7 +610,7 @@ class TheVerbs(Briefs):
         """A registered plugin that holds the mirror engine (sd:13594); its answer names each designated brief."""
         root = self.root / "research"
         (root / "lib").mkdir(parents=True)
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "research"}), encoding="utf-8")
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "research", "interface": 2}), encoding="utf-8")
         (root / "lib" / "sd_research_publish.py").write_text(
             "def enqueue_briefs(connection):\n"
             "    rows = connection.execute(\"SELECT title FROM item WHERE json_extract(fields, '$.publish') NOT NULL\")\n"

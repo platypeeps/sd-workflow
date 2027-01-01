@@ -115,9 +115,9 @@ def check_rows(given: Any) -> tuple[dict[str, str], ...]:
 READ_WORD_ASK = "read_word is the word on the last `Read probe:` line of your input, copied exactly"
 
 
-def read_probe() -> tuple[str, str]:
-    """A fresh word for one attempt, and the line that ends its review input with it."""
-    word = secrets.token_hex(8)
+def read_probe(word: str = "") -> tuple[str, str]:
+    """A fresh word for one attempt, or the `word` given, and the line that ends its review input with it."""
+    word = word or secrets.token_hex(8)
     return word, f"\n\nRead probe: {word}\n"
 
 

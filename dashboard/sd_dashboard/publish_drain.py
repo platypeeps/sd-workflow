@@ -236,11 +236,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
         # The research plugin names that folder (sd:16369).
         folder = work = None
         if any(r.get("update") for r in requests):
-            try:
-                slides = publishing.kit("sd_research_slides")
-            except publishing.NoEngine:  # a research plugin on interface 1: its engine loaded above, so only this is missing
-                from . import research_slides as slides
-            folder = slides.attachments()
+            folder = publishing.kit("sd_research_slides").attachments()
             folder.mkdir(parents=True, exist_ok=True)
             work = f"{folder}/sd-{run_id}-"
         prompt.write_text(PROMPT.format(
