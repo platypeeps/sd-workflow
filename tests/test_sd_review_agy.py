@@ -25,7 +25,7 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_registry  # noqa: E402
 
-from tests.test_sd_review import ReviewFixture, sd_review  # noqa: E402
+from tests.test_sd_review import ReviewFixture, sd_review, with_read_word  # noqa: E402
 
 #: The smallest registry that runs `agy`. Each test edits one line of it, so
 #: the line a test changes is the reason it fails.
@@ -303,9 +303,9 @@ class TheMaterialReachesTheSession(ReviewFixture):
         def reply(argv: Any, env: Any, cwd: Any, timeout: Any) -> Any:
             subject = pathlib.Path(argv[argv.index("--add-dir") + 1]) / "review-subject.md"
             calls.append({"argv": argv, "material": subject.read_text()})
-            return sd_review.Completed(0, stream(
+            return sd_review.Completed(0, with_read_word(stream(
                 {"conversation_id": "x", "status": "SUCCESS", "response": "{}",
-                 "structured_output": {"findings": []}}), "")
+                 "structured_output": {"findings": []}}), calls[-1]["material"]), "")
 
         outcome = sd_review.run_provider(
             entry, root, sd_review.resolve_subject(root, "worktree"),

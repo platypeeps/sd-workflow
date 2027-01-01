@@ -103,6 +103,16 @@ def pull_head_waits(sleep):
             if call.args[0] >= 1 and call.args[0] != ship.COPILOT_MATERIALIZATION_INTERVAL_SECONDS]
 
 
+#: The registered reader: it runs `review-fixture` and adds the word its input carried to the answer (sd:16534).
+READ_WORD_READER = """#!/bin/sh
+for argument; do [ "$before" = --add-dir ] && input=$argument; before=$argument; done
+word=$(sed -n 's/^Read probe: //p' "$input/review-subject.md" | tail -1)
+answer=$("${0%/*}/review-fixture" "$@"); code=$?
+printf '%s\\n' "$answer" | sed "s/\\"findings\\":/\\"read_word\\": \\"$word\\", &/"
+exit $code
+"""
+
+
 #: A reviewer that exits nonzero and still reports a located blocker: sd-review
 #: keeps the finding, so the pass reviewed something and is spent (sd:2147).
 FAILED_WITH_BLOCKER = ("#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps({'type':'result','subtype':'success',"
@@ -346,12 +356,15 @@ class ShipCase(unittest.TestCase):
         provider = self.programs / "review-fixture"
         provider.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         provider.chmod(0o755)
+        reader = self.programs / "review-reader"
+        reader.write_text(READ_WORD_READER)
+        reader.chmod(0o755)
         registry = self.database.parent / "providers.yaml"
         registry.write_text(f"""bills:
   fixture: {{ cost: subscription }}
 providers:
-  reviewer: {{ start: '{provider}', vendor: secondvendor, bill: fixture, roles: [reviewer], reader: claude-json }}
-  reviewer2: {{ start: '{provider}', vendor: thirdvendor, bill: fixture, roles: [reviewer], reader: claude-json }}
+  reviewer: {{ start: '{reader}', vendor: secondvendor, bill: fixture, roles: [reviewer], reader: claude-json }}
+  reviewer2: {{ start: '{reader}', vendor: thirdvendor, bill: fixture, roles: [reviewer], reader: claude-json }}
   author: {{ start: 'unused-author', vendor: firstvendor, bill: fixture, roles: [author], reader: claude-json }}
 roles:
   author: [author]
@@ -13066,7 +13079,7 @@ roles:
 
 
     def test_timing_plan_allows_valid_sequential_work_without_another_reservation(self):
-        from tests.test_sd_review import sd_review
+        from tests.test_sd_review import review_input, sd_review, with_read_word
         trace = []
         stages = []
         def child(root, argv, *, timeout):
@@ -13082,7 +13095,7 @@ roles:
                     raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": timeout})
                 trace.append("check" if check else "provider")
                 payload = {} if check else {"type": "result", "subtype": "success", "structured_output": {"findings": [], "verdicts": FIXED_VERDICTS}}
-                return sd_review.Completed(0, json.dumps(payload), "")
+                return sd_review.Completed(0, with_read_word(json.dumps(payload), review_input(command)), "")
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
         # A gate that runs, whatever ci the row declares (sd:13214).
@@ -13275,10 +13288,10 @@ roles:
         self.assertEqual(before["review_preflight_error"], {"stage": "planning", "kind": "old"})
 
     def captured_timeout_retry(self, extra_reviewer=False):
-        from tests.test_sd_review import sd_review
+        from tests.test_sd_review import review_input, sd_review, with_read_word
         if extra_reviewer:
             registry = self.database.parent / "providers.yaml"
-            provider = self.programs / "review-fixture"
+            provider = self.programs / "review-reader"
             body = registry.read_text().replace("roles:\n  author:",
                 f"  reviewer3: {{ start: '{provider}', vendor: fourthvendor, bill: fixture, roles: [reviewer], reader: claude-json }}\nroles:\n  author:")
             registry.write_text(body.replace("reviewer: [reviewer, reviewer2]", "reviewer: [reviewer, reviewer2, reviewer3]"))
@@ -13295,7 +13308,7 @@ roles:
                 payload = {"type": "result", "subtype": "success", "structured_output": {"findings": [
                     {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"], "family": "correctness", "summary": "captured timeout blocker",
                      "evidence": "python3 src.py: Traceback"}]}}
-                return sd_review.Completed(0, json.dumps(payload), "")
+                return sd_review.Completed(0, with_read_word(json.dumps(payload), review_input(command)), "")
             report = sd_review.review(root, args, canned, self.environment)
             raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"], "captured_report": report})
         with patch_family(ship, "review_process", side_effect=expires), self.assertRaisesRegex(ship.Refusal, "watchdog expired"):

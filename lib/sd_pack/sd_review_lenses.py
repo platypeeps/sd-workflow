@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import subprocess
 from typing import Any, Iterable, Mapping
 
@@ -107,6 +108,28 @@ def check_rows(given: Any) -> tuple[dict[str, str], ...]:
             said[name] = (verdict, shown)
     return tuple({"check": text, "verdict": said.get(name, (NOT_LOOKED, ""))[0], "evidence": said.get(name, ("", ""))[1]}
                  for name, text in CHECKS.items())
+
+
+#: sd:16534. What every reader is asked beside its findings. The word sits at the end of its input, so an answer with it
+#: shows that the reader received the input that far; it does not show that the reader opened each file, or read with care.
+READ_WORD_ASK = "read_word is the word on the last `Read probe:` line of your input, copied exactly"
+
+
+def read_probe() -> tuple[str, str]:
+    """A fresh word for one attempt, and the line that ends its review input with it."""
+    word = secrets.token_hex(8)
+    return word, f"\n\nRead probe: {word}\n"
+
+
+#: One such line, for what counts an input's bytes: each has the same length.
+READ_PROBE = read_probe()[1]
+
+
+def proved_read(parsed: Any, word: str) -> Any:
+    """`parsed` as it stands when it returns `word`, else invalid: its findings stay and it counts as no review."""
+    if parsed is None or parsed.error or parsed.read_word == word:
+        return parsed
+    return parsed._replace(error="the answer does not return the read probe's word: nothing shows the reviewer received its whole input")
 
 
 def reader_prompt(prompt: str, reader: str | None) -> str:

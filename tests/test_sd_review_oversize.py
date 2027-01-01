@@ -17,6 +17,7 @@ from tests.test_sd_review import (
     codex_sessions,
     namespace,
     sd_review,
+    with_read_word,
 )
 from tests.test_sd_review_readiness import read_only_connections
 
@@ -157,15 +158,16 @@ class OversizeTests(ReviewFixture):
 
             def reply(argv, env, cwd, timeout, captured=captured):
                 captured.append((sd_review.pathlib.Path(argv[argv.index("--add-dir") + 1]) / "review-subject.md").read_text())
-                return sd_review.Completed(0, json.dumps({"type": "result", "subtype": "success", "structured_output": {"findings": []}}), "")
+                return sd_review.Completed(0, with_read_word(json.dumps({"type": "result", "subtype": "success", "structured_output": {"findings": []}}), captured[-1]), "")
 
             client = FakeClient()
             with self.subTest(remote=remote):
                 outcome = sd_review.run_provider(provider, root, subject, prompt, reply, self.environment(), 10, client=client)
                 self.assertEqual(outcome.status, sd_review.CLEAN)
                 sent = client.sent[0]["prompt"] if remote else captured[0]
-                overhead = (f"\nSchema: {json.dumps(sd_review.CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{sd_review.URL_OUTPUT_CONTRACT}"
-                            if remote else sd_review.sd_review_lenses.READER_PROMPTS["claude-json"] + "\n\nReview input:\n")  # sd:7519
+                probe = sd_review.sd_review_lenses.READ_PROBE
+                overhead = (f"\nSchema: {json.dumps(sd_review.CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{probe}{sd_review.URL_OUTPUT_CONTRACT}"
+                            if remote else sd_review.sd_review_lenses.READER_PROMPTS["claude-json"] + f"\n\nReview input:\n{probe}")  # sd:7519
                 manifest = sd_review.sd_review_material.input_manifest(inventory, prompt, {"fixture": overhead}, sd_review.MAX_OUTPUT_BYTES)
                 self.assertEqual(manifest["transport_bytes"]["fixture"], len(sent.encode()))
                 limit = len(sent.encode()) - 1
@@ -687,8 +689,8 @@ class DeletedMaterialTests(ReviewFixture):
 
                 def reply(argv, env, cwd, timeout, captured=captured):
                     captured.append((sd_review.pathlib.Path(argv[argv.index("--add-dir") + 1]) / "review-subject.md").read_text())
-                    return sd_review.Completed(0, json.dumps({"type": "result", "subtype": "success",
-                                                              "structured_output": {"findings": []}}), "")
+                    return sd_review.Completed(0, with_read_word(json.dumps({"type": "result", "subtype": "success",
+                                                                             "structured_output": {"findings": []}}), captured[-1]), "")
 
                 outcome = sd_review.run_provider(provider, root, subject, prompt, reply, self.environment(), 10)
                 self.assertEqual(outcome.status, sd_review.CLEAN, outcome)

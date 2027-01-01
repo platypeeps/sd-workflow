@@ -10,7 +10,13 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from tests.test_sd_review import FakeClient, FakeRunner, ReviewFixture, sd_review
+from tests.test_sd_review import (
+    FakeClient,
+    FakeRunner,
+    ReviewFixture,
+    sd_review,
+    with_read_word,
+)
 
 
 def finding(severity: str = "low", summary: str = "defect") -> dict:
@@ -59,9 +65,10 @@ class ResponseRegressions(unittest.TestCase):
 
 
 class URLDiagnostics(ReviewFixture):
-    def run_response(self, payload: object, exit_code: int = 0, stderr: str = "", max_tokens: int | None = 16384):
+    def run_response(self, payload: object, exit_code: int = 0, stderr: str = "", max_tokens: int | None = 16384,
+                     returns_word: bool = True):
         body = payload if isinstance(payload, str) else json.dumps(payload)
-        client = FakeClient(default=(exit_code, body, stderr, True))
+        client = FakeClient(default=(exit_code, body, stderr, True), returns_word=returns_word)
         provider = sd_review.sd_registry.Provider(name="url", vendor="fixture", bill="free",
             url="https://fixture.example/v1", env=("OWN_KEY",), max_tokens=max_tokens)
         return sd_review.run_provider(provider, self.tmp,
@@ -123,7 +130,7 @@ class URLDiagnostics(ReviewFixture):
         self.assertNotIn("private reasoning marker", outcome.detail)
         body = self.envelope('{"findings": [', "length")
         body["usage"] = {"prompt_tokens": 10, "completion_tokens": 16384, "total_tokens": 16394}
-        cut = self.run_response(body)
+        cut = self.run_response(body, returns_word=False)
         self.assertIn("url hit max_tokens (16384) and its answer was cut off after 14 bytes", cut.detail)
 
     def test_length_finish_below_max_tokens_does_not_blame_the_budget(self) -> None:
@@ -160,9 +167,10 @@ class URLDiagnostics(ReviewFixture):
         for label in ("json", ""):
             for newline in ("\n", "\r\n"):
                 for rows in ([], [finding("high", "fixture blocker")]):
-                    content = "```" + label + newline + json.dumps({"findings": rows}) + newline + "```"
+                    content = "```" + label + newline + json.dumps({"findings": rows, "read_word": "ab"}) + newline + "```"
                     body = json.dumps(self.envelope(content))
-                    outcome = self.run_response(body)
+                    with mock.patch("secrets.token_hex", return_value="ab"):
+                        outcome = self.run_response(body)
                     self.assertEqual(outcome.status, sd_review.FINDINGS if rows else sd_review.CLEAN)
                     self.assertEqual(list(outcome.findings), rows)
                     self.assertEqual(outcome.diagnostic["normalization"], "json_fence")
@@ -191,7 +199,7 @@ class URLDiagnostics(ReviewFixture):
                                ("{}", "response.findings: missing required field"),
                                ('{"findings": {}}', "response.findings: expected array")):
             with self.subTest(content=content):
-                outcome = self.run_response(self.envelope("```json\n" + content + "\n```"))
+                outcome = self.run_response(self.envelope("```json\n" + content + "\n```"), returns_word=False)
                 self.assertEqual(outcome.status, sd_review.UNAVAILABLE)
                 self.assertEqual(outcome.diagnostic["normalization"], "json_fence")
                 self.assertEqual(outcome.diagnostic["validation_error"], issue)
@@ -492,8 +500,9 @@ class RecoveryDiagnostics(ReviewFixture):
         payload["model"] = "fixture-model"
         class Response(io.BytesIO):
             status = 201
-        body = json.dumps(payload).encode()
-        with mock.patch.object(registry._OPENER, "open", return_value=Response(body)) as opened:
+        body = json.dumps(payload)
+        with mock.patch.object(registry._OPENER, "open", side_effect=lambda request, **_: Response(with_read_word(
+                body, json.loads(request.data)["messages"][0]["content"]).encode())) as opened:
             outcome = sd_review.run_provider(provider, self.tmp,
                 sd_review.Subject("branch", "a" * 40, "b" * 40, (), 0, ""), "synthetic", FakeRunner(), {"KEY": "secret"}, 1)
         diagnostic = outcome.diagnostic

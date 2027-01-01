@@ -21,6 +21,7 @@ from tests.test_sd_review import (
     chat_answer,
     namespace,
     sd_review,
+    with_read_word,
 )
 
 
@@ -206,9 +207,9 @@ class ProviderEnvironmentTests(ReviewFixture):
     def test_a_real_child_gets_only_declared_variables_and_verified_auth_home(self) -> None:
         program = self.tmp / "fixture.py"
         receipt = self.tmp / "child-env.json"
-        program.write_text("import json, os\nfrom pathlib import Path\n"
+        program.write_text("import json, os, sys\nfrom pathlib import Path\n"
                            f"Path({str(receipt)!r}).write_text(json.dumps(dict(os.environ)))\n"
-                           "print('{\"findings\": []}')\n")
+                           "print(json.dumps({'findings': [], 'read_word': sys.stdin.read().split()[-1]}))\n")
         provider = sd_review.sd_registry.Provider(
             name="fixture", vendor="openai", bill="first", reader="codex-json",
             start=f"{sys.executable} {program}", env=("OWN_KEY", "CODEX_API_KEY"))
@@ -473,7 +474,7 @@ class ClaudeReaderTests(ReviewFixture):
         def reply(argv: Any, env: Any, cwd: Any, timeout: Any) -> Any:
             material = pathlib.Path(argv[argv.index("--add-dir") + 1]) / "review-subject.md"
             calls.append({"argv": argv, "env": env, "material": material.read_text()})
-            return sd_review.Completed(exit_code, json.dumps(envelope), "")
+            return sd_review.Completed(exit_code, with_read_word(json.dumps(envelope), calls[-1]["material"]), "")
 
         outcome = sd_review.run_provider(provider, root, sd_review.resolve_subject(root, "worktree"),
             "instructions", reply, self.environment(OTHER_KEY="fixture-unrelated"), 5)
