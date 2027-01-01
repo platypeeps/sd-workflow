@@ -98,9 +98,9 @@ FAILURE_COLUMNS = ("step", "state", "failure", "recovery", "test")
 #: A table's header separator row, `| --- | :-: |`: no data.
 TABLE_SEPARATOR = re.compile(r"[\s|:-]+")
 #: The rule the precheck names when a state-moving change has no failure table (sd:9584, sd:9770).
-FAILURE_TABLE_RULE = ("WORKFLOW.md, Review rounds: a change that moves state in steps carries a failure table "
-                      "(step, state moved, failure, recovery, test) in its design.md or the PR body before review "
-                      "round 1 (sd:9584)")
+FAILURE_TABLE_RULE = ("the sd-ship skill's references/lane-rules.md, Review rounds: a change that moves state in "
+                      "steps carries a failure table (step, state moved, failure, recovery, test) in its design.md "
+                      "or the PR body before review round 1 (sd:9584)")
 
 #: The builder's pre-approved calls: the brief's two commit forms (pack sd:6723). A prefix rule cannot pin
 #: the -F file inside the worktree; the brief does.
