@@ -8,7 +8,7 @@ The page is the built-in plugin `plugins/metrics` (sd:16362); it holds no data. 
   of the same ledger. `?month=` names another month (pack sd:7524).
 - `trend`: each provider's spent dollars per day for the last week
   (`reads.spend_days`, sd:14281); its `window` is the vendor window the week lamps read.
-- `numbers`: the week's four numbers (`reads.weekly_numbers`).
+- `numbers`: the week's four numbers (`weekly.weekly_numbers`).
 - `scorecard`: the providers this month (`reads.scorecard`).
 - `age`: open items by days in their current status (`reads.age_histogram`).
 - `observed`: observed workflow activity (`reporting.metrics`).
@@ -78,6 +78,7 @@ from sd_db import build, lane_rows, provider_controls, reads, registry, reportin
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 from sd_db.waste_reads import repo_fix_rounds
+from sd_db.weekly import weekly_numbers
 
 from . import pack_module, plugin_budget, waste_screen
 from .queue_screen import READ_FAILURES
@@ -134,9 +135,10 @@ CITE = re.compile(r"(?<![\w:/-])sd:([0-9]+)(?![0-9])")
 FIX_WORD = re.compile(r"\bfix(?:es|ed|ing)?\b", re.IGNORECASE)
 
 #: Days of delivered pull requests the cost read takes (sd:11192), and its phases: the builder's own review records
-#: no cost yet (sd:10400), so `review` is None, never a zero.
+#: no cost yet (sd:10400), so `review` is None, never a zero. `unpriced` counts what `usd` leaves out (sd:16709).
 COST_DAYS = 30
 COST_PHASES = ("build", "review", "fix", "lane")
+FIGURES = ("tokens_in", "tokens_out", "usd", "unpriced")
 
 #: Days of questions and rulings operator attention reads, ending now (sd:11193).
 ATTENTION_DAYS = 30
@@ -194,8 +196,8 @@ def _trend(connection, today):
 
 
 def _numbers(connection, now):
-    return {"error": "", "rows": [{"key": n.key, "label": n.label, "value": n.value, "unit": n.unit, "inputs": [list(i) for i in n.inputs]}
-                                  for n in reads.weekly_numbers(connection, now=now)]}
+    return {"error": "", "until": now, "rows": [{"key": n.key, "label": n.label, "value": n.value, "unit": n.unit, "inputs": [list(i) for i in n.inputs]}
+                                  for n in weekly_numbers(connection, now=now)]}
 
 
 def _scorecard_rows(rows):
@@ -574,16 +576,16 @@ def _local_day(stamp: str | None) -> str | None:
 
 
 def _reviews(connection) -> dict:
-    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; `total`, `rounds` and `usd`
-    count them all, not the `REVIEWS_MAX` listed, so the page's headline reads every item."""
-    found = sorted(reads.review_costs(connection).values(), key=lambda row: (-row["usd"], -row["rounds"], row["item"]))
-    shown = found[:REVIEWS_MAX]
+    """Each item's review rounds and cost (sd:10401), costliest first, then most rounds; the headline's `total`, `rounds`,
+    `usd` and `unpriced`, the runs and passes `usd` leaves out (sd:16709), count every item, not the `REVIEWS_MAX` listed."""
+    found = sorted(reads.review_costs(connection).values(), key=lambda row: (-(row["usd"] or 0), -row["rounds"], row["item"]))
+    shown, unpriced = found[:REVIEWS_MAX], sum(row["unpriced"] for row in found)
     items = reads.items_by_ids(connection, [row["item"] for row in shown])
     done = [number for number, item in items.items() if item["status"] == "done"]
     # sd:11187: a done item's last status change is its done transition; its local date, in the machine's zone.
     finished = {item: _local_day(at) for item, at in reads.last_status_changes(connection, done).items()}
     return {"error": "", "total": len(found), "rounds": sum(row["rounds"] for row in found),
-            "usd": round(sum(row["usd"] for row in found), 2), "items": [
+            "usd": reads.known_usd(round(sum(row["usd"] or 0 for row in found), 2), unpriced), "unpriced": unpriced, "items": [
         {**row, "finished": finished.get(row["item"]),
          "title": items[row["item"]]["title"] if row["item"] in items else "",
          "status": items[row["item"]]["status"] if row["item"] in items else "",
@@ -742,7 +744,7 @@ def snapshot(connection, *, now: str) -> dict:
         "kind": "sd metrics snapshot", "read": now, "days": SHARE_DAYS,
         "repeat_blockers": _guard(lambda: repeat_blockers(connection, now=now)),
         "person_merged": _guard(lambda: person_merged(connection, now=now)),
-        "review_rounds": {key: reviews.get(key) for key in ("error", "total", "rounds", "usd")},
+        "review_rounds": {key: reviews.get(key) for key in ("error", "total", "rounds", "usd", "unpriced")},
         "fixed_after_merge": {key: fixes.get(key) for key in ("error", "landed", "fixed")},
     }
 
@@ -991,9 +993,9 @@ def _built(runs, reports: dict[str, float], queues: list[float], queued: float |
     return out
 
 
-def _spent(rows) -> dict:
+def _spent(rows, unpriced: int = 0) -> dict:
     return {"tokens_in": sum(row["tokens_in"] or 0 for row in rows), "tokens_out": sum(row["tokens_out"] or 0 for row in rows),
-            "usd": sum(row["usd"] or 0.0 for row in rows)}
+            "usd": sum(row["usd"] or 0.0 for row in rows), "unpriced": unpriced + sum(row["usd"] is None for row in rows)}
 
 
 def _cost(rows: dict, runs, reports: dict[str, float], lane: dict | None) -> dict:
@@ -1008,10 +1010,11 @@ def _cost(rows: dict, runs, reports: dict[str, float], lane: dict | None) -> dic
             at = _seconds(row["timestamp"])
             built = run["start_step"] in BUILDS and (edge is None or at is None or at <= edge)
             (build if built else fix).append(row)
-    phases = {"build": _spent(build), "review": None, "fix": _spent(fix),
-              "lane": dict(lane) if lane else {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}}
-    return {"phases": phases, **{name: sum(phase[name] for phase in phases.values() if phase)
-                                 for name in ("tokens_in", "tokens_out", "usd")}}
+    phases = {"build": _spent(build), "review": None, "fix": _spent(fix), "lane": dict(lane) if lane else _spent((), 1)}
+    for run in runs:  # No record is unknown, not free: a run with no cost row, as above a lane with no receipt.
+        if not rows.get(run["id"]):
+            phases["build" if run["start_step"] in BUILDS else "fix"]["unpriced"] += 1
+    return {"phases": phases, **{name: sum(phase[name] for phase in phases.values() if phase) for name in FIGURES}}
 
 
 def _merge(entry: dict) -> tuple:
@@ -1266,7 +1269,8 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
     `p90` of each one's USD, its tokens, and per phase (`COST_PHASES`) the sum, which adds up to `usd`, and the
     median; `review` is None until the builder's review records a cost. A pull request no build run made (`hand`,
     counted in `hand`) costs its lane review alone, its build and fix None. A train lands several bundles as one
-    pull request (sd:11387): their costs add up to one sample, keyed by the merged pull request (`_pull`)."""
+    pull request (sd:11387): their costs add up to one sample, keyed by the merged pull request (`_pull`). One no
+    record prices is no sample; `unpriced` counts those not priced in whole, in all and per phase (sd:16709)."""
     passes = passes or functools.cache(lambda: reads.lane_passes_by_merge(connection))
     found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone,
                                                           passes=passes)
@@ -1281,13 +1285,12 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
             if pull is not None:
                 pulls[pull] = cost
             return
-        for name in ("tokens_in", "tokens_out", "usd"):
+        for name in FIGURES:
             held[name] += cost[name]
         for phase, spent in cost["phases"].items():
             if spent is not None:
                 was = held["phases"].get(phase)
-                held["phases"][phase] = dict(spent) if was is None else {
-                    name: was[name] + spent[name] for name in ("tokens_in", "tokens_out", "usd")}
+                held["phases"][phase] = dict(spent) if was is None else {name: was[name] + spent[name] for name in FIGURES}
         held["hand"] = bool(held.get("hand")) and bool(cost.get("hand"))  # hand only when no member was built
 
     for row in found["rows"]:
@@ -1297,28 +1300,32 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
     lane = passes()[1] if found["hand"] else {}
     known = reads.items_by_ids(connection, [row["item"] for row in found["hand"]])
     for row in found["hand"]:
-        spent = lane.get(row["merge"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
+        spent = lane.get(row["merge"]) or _spent((), 1)
         repo = os.path.basename((known[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in known else ""
         add(repo or "(no repo)", row.get("pull"),
             {"phases": {"build": None, "review": None, "fix": None, "lane": dict(spent)}, "hand": True, **spent})
 
-    def summed(costs: list[dict], phase: str, total) -> float | None:
-        held = [cost["phases"][phase]["usd"] for cost in costs if cost["phases"][phase] is not None]
-        return total(held) if held else None
+    def over(costs: list[dict], figure) -> float | None:
+        usd = [each for cost in costs if (each := reads.known_usd(cost["usd"], cost["unpriced"])) is not None]
+        return figure(usd) if usd else None
+
+    def total(costs: list[dict]) -> float | None:
+        return reads.known_usd(sum(cost["usd"] for cost in costs), sum(cost["unpriced"] for cost in costs)) if costs else None
 
     def summary(costs: list[dict]) -> dict:
-        usd = [cost["usd"] for cost in costs]
+        split = {phase: [cost["phases"][phase] for cost in costs if cost["phases"][phase] is not None] for phase in COST_PHASES}
         return {"prs": len(costs), "hand": sum(bool(cost.get("hand")) for cost in costs),
-                "median": statistics.median(usd), "p90": _p90(usd), "usd": sum(usd),
+                "median": over(costs, statistics.median), "p90": over(costs, _p90), "usd": total(costs),
+                "unpriced": {name: sum(cost["unpriced"] > 0 for cost in held) for name, held in {"prs": costs, **split}.items()},
                 "tokens_in": sum(cost["tokens_in"] for cost in costs),
                 "tokens_out": sum(cost["tokens_out"] for cost in costs),
-                "phases": {phase: summed(costs, phase, sum) for phase in COST_PHASES},
-                "medians": {phase: summed(costs, phase, statistics.median) for phase in COST_PHASES}}
+                "phases": {phase: total(held) for phase, held in split.items()},
+                "medians": {phase: over(held, statistics.median) for phase, held in split.items()}}
 
     every = [cost for costs in by_repo.values() for cost in costs]
     return {"error": "", "days": COST_DAYS, "all": summary(every) if every else None,
             "repos": sorted(({"repo": repo, **summary(costs)} for repo, costs in by_repo.items()),
-                            key=lambda row: (-row["median"], row["repo"]))}
+                            key=lambda row: (-(row["median"] or 0), row["repo"]))}
 
 
 def operator_attention(connection, *, now: str, zone=None) -> dict:
@@ -1459,6 +1466,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
     today = _stamp(now).date()
     read_slow = kept or (lambda name: slow(connection, name, now=now))
     current, trend = _guard(lambda: read_slow("usage")), _guard(lambda: _trend(connection, today))
+    numbers = _guard(lambda: read_slow("numbers"))  # Kept for minutes, so `observed` reads the week they read (sd:16710).
     spend = current if month is None else _past(connection, month, now, current)
     ranged = {"ranged": _ranged(connection, now, today)} if span == "6mo" else {}
     # One read of the ship receipts serves Costs and both `phases` windows; a failed read is tried again.
@@ -1469,10 +1477,10 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "attention": _attention(current, trend),
         "usage": spend,
         "trend": trend,
-        "numbers": _guard(lambda: read_slow("numbers")),
+        "numbers": numbers,
         "scorecard": _guard(lambda: _scorecard(connection, now)), "plugins": _guard(lambda: plugin_budget.month(connection, now=now)),
         "age": _guard(lambda: _age(connection, now)),
-        "observed": _guard(lambda: {"error": "", **reporting.metrics(connection, now=now)}),
+        "observed": _guard(lambda: {"error": "", **reporting.metrics(connection, now=numbers.get("until", now))}),
         "controls": _guard(lambda: _controls(connection)),
         "ci": _guard(lambda: _ci(connection, now)),
         "lanes": _guard(lambda: _lanes(connection, now)),

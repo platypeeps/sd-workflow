@@ -3,7 +3,7 @@ month and week numbers.
 
 `fleet.collect` runs a child that reads git in every checkout, 1 to 1.5 s on the hub, and Today, Management and
 Health each waited on it per request. `Fleet` is that seam, `area -> document`, answered from one `Snapshot` per area.
-Metrics' `usage.read` (1.7 s of SQL) and `reads.weekly_numbers` (1.4 s of git) are another `Kept`, built in `server`,
+Metrics' `usage.read` (1.7 s of SQL) and `weekly.weekly_numbers` (1.4 s of git) are another `Kept`, built in `server`,
 and `/api/usage`'s month is a `Snapshot` there too (sd:5064). The served dashboard warms each at start.
 
 A `Snapshot` answers its last document at once, with `observed`, the UTC time the read that made it began, so a page

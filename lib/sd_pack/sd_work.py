@@ -512,9 +512,10 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
 
 def _reviews_line(row: dict) -> str:
     """The item's review rounds and their cost, `reads.review_costs`'s totals (sd:10401)."""
+    price = "cost unknown" if row["usd"] is None else f"${row['usd']:.2f} API-equivalent"
     return (f"reviews: {row['rounds']} rounds ({row['blocking']} blocking, {row['clean']} clean build, "
             f"{row['lane']} lane) over {row['runs']} build runs · tokens {row['tokens_in']:,} in, "
-            f"{row['tokens_out']:,} out · ${row['usd']:.2f} API-equivalent")
+            f"{row['tokens_out']:,} out · {price}" + (f", {row['unpriced']} unpriced" if row["unpriced"] else ""))
 
 
 def _print_notes(value: dict[str, Any], audited: Any) -> None:

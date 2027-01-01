@@ -151,7 +151,13 @@ class TaskCLI(unittest.TestCase):
                                (lead,))
         shown = self.call("task", "show", item).stdout
         self.assertIn("reviews: 3 rounds (2 blocking, 1 clean build, 0 lane) over 1 build runs", shown)
-        self.assertIn("tokens 1,200 in, 30 out · $3.50", shown)
+        self.assertIn("tokens 1,200 in, 30 out · $3.50 API-equivalent\n", shown)
+        for add, said in (("UPDATE cost SET usd = NULL", "30 out · cost unknown, 1 unpriced"),
+                          ("INSERT INTO cost (timestamp, role, pass, usd, source) VALUES ('2026-11-24', 'author', 'r1', 2, 'run')",
+                           "30 out · $2.00 API-equivalent, 1 unpriced")):
+            with database(home=self.home) as connection:
+                connection.execute(add)
+            self.assertIn(said, self.call("task", "show", item).stdout, "sd:16709: no price is not $0")
         self.assertNotIn("reviews", json.loads(self.call("task", "show", item, "--json").stdout))
 
     def test_experiment_designates_and_refuses_a_bad_parent(self):

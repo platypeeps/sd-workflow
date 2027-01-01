@@ -87,14 +87,14 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       note: m.rows ? '' : 'No row is not a zero: the ledger holds nothing for this month.', cli: `sd db usage --month ${m.month}` }));
     if (!d.trend.error) d.trend.series.forEach(s => s.points.forEach(([day, v]) => put1(`t:${s.provider}:${day}`, { kind: 'Spend · day', title: `${s.provider ?? '—'} · ${day}`, s: 'ok',
       facts: [['Spent', money(v)], ['Rows', 'run and bound, UTC day'], ['Source', 'reads.spend_days']], cli: 'sd db usage --json' })));
-    if (!d.numbers.error) d.numbers.rows.forEach(n => put1(`num:${n.key}`, { kind: 'The week', title: n.label, s: n.value == null ? 'unknown' : 'ok', facts: [['Value', numText(n)], ...n.inputs, ['Source', 'reads.weekly_numbers']], cli: '—' }));
+    if (!d.numbers.error) d.numbers.rows.forEach(n => put1(`num:${n.key}`, { kind: 'The week', title: n.label, s: n.value == null ? 'unknown' : 'ok', facts: [['Value', numText(n)], ...n.inputs, ['Source', 'weekly.weekly_numbers']], cli: '—' }));
     const order = (role, name) => { const at = (d.controls.orders?.[role] || []).indexOf(name); return d.controls.error ? '— (not read)' : at < 0 ? 'not in the order' : `${at + 1} of ${d.controls.orders[role].length}`; };
     const sc = part('scorecard');
     if (!sc.error) sc.rows.forEach(r => put1(`sc:${r.provider}`, { type: 'provider', kind: `Provider · ${span()}`, title: r.provider, label: r.provider, p: r.provider, s: scState(r),
       revision: d.controls.revision, control: ctlProvider(r.provider),
       facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Fallback order', order('fallback', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Accepted of raised, 30 days', !d.accuracy || d.accuracy.error ? '— (not read)' : precision(r.provider) || 'no ruled finding'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
       note: scState(r) === 'caution' ? `Asked ${r.fallthrough} times and fell through every time, ${span()}.` : '', cli: 'sd providers configure --file CONFIG.json' }));
-    if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${d.observed.since} → ${d.observed.until}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Finished review attempts', d.observed.finished_review_attempts], ['Recorded deliveries', d.observed.recorded_deliveries], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
+    if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${zoned(d.observed.since)} → ${zoned(d.observed.until)}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Finished review attempts', d.observed.finished_review_attempts], ['Recorded deliveries', d.observed.recorded_deliveries], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
     const pc = part('ci');
     if (!pc.error) {
       const lane = 'sd-ship -C CHECKOUT lane list', src = ['Source', 'reads.lane_entries: each lane entry\'s last checkpoint'];
@@ -144,6 +144,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   }
   // the oldest reading on the page: a kept part (sd:4955) can be older than the request.
   const oldest = d => [d.read, d.usage.observed, d.numbers.observed].filter(Boolean).sort()[0];
+  const zoned = iso => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
   const hhmm = iso => `${iso.slice(11, 16)} UTC`;
   function lamps() {
     // sd:6697: no Observed clock; the shell's Read again (or r) is the page's one re-read.
@@ -365,11 +366,11 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   function reviews() {
     const R = DOC?.reviews;
     if (!R || R.error) { put($('rev-body'), html`<tr><td colspan="10">${unknownBlock(R ? R.error : 'the Metrics document did not arrive')}</td></tr>`); $('rev-note').textContent = ''; $('rev-line').textContent = 'Review rounds not read.'; return; }
-    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${money(r.usd)}</td></tr>`)}`
+    put($('rev-body'), R.items.length ? html`${R.items.map(r => html`<tr><td class="what">sd:${String(r.item)} ${r.title}</td><td class="hide-sm">${r.status}</td>${r.finished ? html`<td class="hide-sm">${r.finished}</td>` : html`<td class="hide-sm" data-sort-value="">-</td>`}<td class="num">${String(r.rounds)}</td><td class="num hide-sm">${String(r.blocking)}</td><td class="num hide-sm">${String(r.clean)}</td><td class="num hide-sm">${String(r.lane)}</td><td class="num hide-sm">${fmt(r.tokens_in)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td><td class="num">${costUnknown(r.usd, r.unpriced)}</td></tr>`)}`
       : html`<tr><td colspan="10" class="why">No item has a build run or a lane review yet.</td></tr>`);
     $('rev-note').textContent = R.total > R.items.length ? `The ${R.items.length} costliest of ${plural(R.total, 'item')}.` : '';
     // The totals are the server's, over every item: the table lists the REVIEWS_MAX costliest only.
-    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${money(R.usd)}.`;
+    $('rev-line').textContent = `${plural(R.rounds, 'review round')} across ${plural(R.total, 'item')}, ${costUnknown(R.usd, R.unpriced)}.`;
   }
   // Fix rounds per repository (sd:16535), closed under Review rounds; the server sends the most rounds first.
   function repoRounds() {
@@ -414,9 +415,10 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
     const A = C.all;
     const hand = A?.hand ? ` (${A.hand} hand-built: lane review cost only)` : '';
-    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}.`
+    const part = A?.unpriced?.prs ? `; ${A.unpriced.prs} of them ${A.unpriced.prs === 1 ? 'holds' : 'hold'} a cost with no price` : '';
+    $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}${part}.`
       : `No pull request delivered in ${C.days} days.`;
-    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td><td class="num hide-sm">${money(r.phases.build)}</td><td class="num hide-sm">${money(r.phases.review)}</td><td class="num hide-sm">${money(r.phases.fix)}</td><td class="num hide-sm">${money(r.phases.lane)}</td><td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
+    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td>${['build', 'review', 'fix', 'lane'].map(p => html`<td class="num hide-sm">${costUnknown(r.phases[p], r.unpriced?.[p])}</td>`)}<td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
   }
   // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
   const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
@@ -460,7 +462,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     $('ph-say').textContent = '';
     if (!P || P.error) { const why = unknownBlock(P ? P.error : 'the Metrics document did not arrive');
       put($('ph-summary'), why); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = ''; return; }
-    const since = new Date(P.since).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+    const since = zoned(P.since);
     const unbuilt = P.unbuilt ? `${plural(P.unbuilt, 'landed item')} with no build run ${P.unbuilt === 1 ? 'is' : 'are'} not listed.` : '';
     const pending = P.pending ? `${plural(P.pending, 'bundle')} merged with ${P.pending === 1 ? 'its' : 'their'} delivery pending ${P.pending === 1 ? 'is' : 'are'} not listed.` : '';
     if (!P.rows.length) { put($('ph-summary'), html`<p class="why">No bundle landed since ${since}.</p>`); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = [unbuilt, pending].filter(Boolean).join(' '); return; }
@@ -567,7 +569,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     waste();
     phases();
     const o = DOC?.observed;
-    put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
+    put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${zoned(o.since)} → ${zoned(o.until)}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
   }
 
   // ---------- Details ----------
