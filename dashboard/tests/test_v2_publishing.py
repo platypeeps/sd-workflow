@@ -1367,13 +1367,14 @@ esac
                 self.assertFalse(fnmatch.fnmatchcase(other, glob))
         self.assertIn("Never delete, move, trash or share a page or file", prompt)
 
-    def test_a_research_plugin_without_the_slides_module_still_updates_a_doc(self):
-        """sd:16369: a plugin on interface 1 may predate `sd_research_slides`; the pack's old copy names the folder."""
+    def test_a_research_plugin_without_the_slides_module_refuses_a_doc_update(self):
+        """sd:16633: the pack holds no copy of `sd_research_slides`, so the refusal names it and no run starts."""
         del sys.modules["sd_research_slides"]
         self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")}))
-        allowed, _ = self.drive_request(file="1AbCdEf")
-        folder = self.base / "home" / ".workspace-mcp" / "attachments"
-        self.assertIn(f"Write(/{folder}/sd-drain-plan-20261102T190000Z-*)", allowed)
+        with self.assertRaisesRegex(publishing.NoEngine, "sd_research_slides"):
+            self.drive_request(file="1AbCdEf")
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(list((publish_drain.state_dir() / "runs").iterdir()), [])
 
     def test_a_drive_create_or_a_notion_write_gets_no_update_tools(self):
         for second, fields in enumerate(({}, {"file": ""}, {"file": "1AbCdEf", "action": "trash"})):

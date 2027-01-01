@@ -118,7 +118,7 @@ class StoreFixture(unittest.TestCase):
         root.mkdir(parents=True, exist_ok=True)
         (root / "tip.md").write_text("\n## Tip\n", encoding="utf-8")
         declared = {"tip": dict(TIP_KIND)} if kinds is None else kinds
-        body: dict[str, object] = {"prefix": "pp", "interface": 1, "kinds": declared}
+        body: dict[str, object] = {"prefix": "pp", "interface": 2, "kinds": declared}
         if store is not None:
             body["store"] = store
             if isinstance(store, dict) and store.get("driver") == "db" and isinstance(declared, dict):
@@ -247,7 +247,7 @@ class ManifestTests(StoreFixture):
         root = self.tmp / "pack"
         root.mkdir(parents=True, exist_ok=True)
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "pp", "interface": 1, "store": STORE}), encoding="utf-8")
+            json.dumps({"prefix": "pp", "interface": 2, "store": STORE}), encoding="utf-8")
         done = self.run_sd("plugin", "add", str(root))
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("declares no `kinds` to keep", done.stderr)

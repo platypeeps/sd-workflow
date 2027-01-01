@@ -1352,7 +1352,7 @@ class PluginModules(unittest.TestCase):
     def plugin(self):
         root = self.home / "plugin"
         (root / "lib").mkdir(parents=True)
-        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}))
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 2}))
         (root / "lib" / "sd_example.py").write_text("from sd_example_part import PART\nVALUE = 'plugin ' + PART\n")
         (root / "lib" / "sd_example_part.py").write_text("PART = 'engine'\n")
         return root

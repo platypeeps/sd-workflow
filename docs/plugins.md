@@ -18,7 +18,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | Key | Rule |
 |---|---|
 | `prefix` | Required. Two to eight lowercase letters, unique among your plugins. `sd` and the core settings namespaces are reserved. |
-| `interface` | The interface version the plugin was written for, a whole number. Left out, it reads as 1. See [Interface versions](#interface-versions). |
+| `interface` | The interface version the plugin was written for, a whole number. Left out, it reads as 1, which the pack refuses. See [Interface versions](#interface-versions). |
 | `name` | The display name, in place of the prefix. One line, 40 characters at most. |
 | `description` | What the plugin adds and for whom. One line, 300 characters at most. |
 | `dashboard` | `pages`: a folder inside the plugin that holds the page modules. No other key: `actions` refuses, as nothing ran one. |
@@ -168,7 +168,7 @@ A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|
-| `sd_dashboard` | `adversarial`, `designs`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `pack_module`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
+| `sd_dashboard` | `adversarial`, `designs`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `pack_module`, `realm_sweep`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
 | `sd_dashboard.adversarial` | `source_reviews` |
 | `sd_dashboard.claude_env` | `SHELL_ENV` |
 | `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
@@ -182,7 +182,6 @@ A name with a leading underscore is private.
 | `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
 | `sd_dashboard.queue_screen` | `command` |
 | `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
-| `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
 | `sd_dashboard.run_actions` | `Step` |
 | `sd_dashboard.setting_rows` | `text` |
 | `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `TITLE_SECONDS`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
@@ -235,8 +234,8 @@ Each pull request that raises it adds a row here. The names in the pack are `INT
 
 | Version | What changed | What to do |
 |---|---|---|
-| 1 | The first version. | Nothing: the pack still serves it. |
-| 2 | The research plugin's `sd_research_slides` replaces `sd_dashboard.research_slides`. The old module still works and leaves in a later version. | Load it with `sd_dashboard.pack_module("sd_research_slides")` if you import the old one. Then write `"interface": 2`. |
+| 1 | The first version. The pack no longer serves it. | Move to 2. |
+| 2 | The research plugin's `sd_research_slides` replaces `sd_dashboard.research_slides`, which is gone. | Load it with `sd_dashboard.pack_module("sd_research_slides")` if you import the old one. Then write `"interface": 2`. |
 
 ## A minimal example
 

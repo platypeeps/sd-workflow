@@ -650,7 +650,7 @@ class QuickNotes(BrowserSession):
 
     def declare(self, kind):
         (self.root / "plugin" / "sd-plugin.json").write_text(json.dumps({
-            "prefix": "pen", "store": {"driver": "db"}, "kinds": {kind: self.KIND},
+            "prefix": "pen", "interface": 2, "store": {"driver": "db"}, "kinds": {kind: self.KIND},
             "workflow": {kind: {"status": {"new": "planning", "done": "done"}}}}), encoding="utf-8")
 
     def rows(self):
