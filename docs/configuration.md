@@ -92,6 +92,7 @@ An unattended builder is an AI agent that writes code while you are away. `sd.bu
 - Your other files stay readable. Name the shell file that exports your keys, such as `sd config set sd.secrets_file ~/.config/example/keys.sh`, and its commands cannot read that one either.
 - The builder lists what was blocked in its report, a note on the item. Look for `Operation not permitted`, or `deny network-outbound` and a host.
 - To allow one more path, add it to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`; Claude Code joins that list with the builder's. A host goes in `sandbox.network.allowedDomains`. Neither turns the sandbox on for your own sessions.
+- To exempt one repository, such as a game whose Unity tests need paths the sandbox blocks, name its checkout: `sd config set sd.builder_sandbox_exempt ~/repos/example-game`, or the field under the switch in Settings. Commas separate more than one. Its builders then run with no sandbox; every other repository's stay in it. `sd config unset sd.builder_sandbox_exempt` ends every exemption.
 - A sandbox that cannot start stops the build: the item is blocked, and the reason says `sandbox required but unavailable`. A setting that does not read stops it too.
 - The limit: only shell commands run in it. Claude's Read, Edit and Write tools, hooks and MCP servers run outside it and follow the permission rules. Anthropic says the sandbox is not a security boundary: it catches mistakes and does not stop a determined attacker.
 
@@ -400,6 +401,8 @@ The reserved `sd` namespace declares these settings:
   1 to 6. Absence reads 1, the one-bundle-per-repository rule. It grants nothing.
 - `sd.builder_sandbox`: `on` runs the shell commands of each unattended builder this machine starts in Claude
   Code's sandbox; see Builder sandbox. Absence reads `off`. It grants nothing.
+- `sd.builder_sandbox_exempt`: the repositories, as comma-separated checkout paths, whose builders run without that
+  sandbox while it is on; see Builder sandbox. Absence exempts none.
 - `sd.secrets_file`: a file of secrets a sandboxed builder's shell commands may not read, such as the shell file
   that exports your keys. Absence names none. It grants nothing.
 - `sd.auto`: what this machine does with no word from the operator, as a comma list of `threads`, `push`, `rule` and `enqueue`.

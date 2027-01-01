@@ -678,7 +678,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         if session:
             argv += ["--resume", session]
         try:
-            argv += [] if self.will_replay("claude", role) else sandbox_argv(self.env)
+            argv += [] if self.will_replay("claude", role) else sandbox_argv(self.env, self.row["repo"])
         except SandboxUnread as unread:
             return self.finish("blocked", str(unread))
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
