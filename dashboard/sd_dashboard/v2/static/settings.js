@@ -32,7 +32,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.target.closest('[data-theme-choice]')) document.getElementById('theme-saved').textContent = 'Saved';
   });
   show();
-  const SUB = { general: 'Fleet and Dashboard settings serve every machine. The rest stay in this browser.',
+  const SUB = { general: "Fleet and Dashboard settings serve every machine. This machine's and this browser's stay on each.",
     plugins: 'What extends the framework: install, update and remove.' };
   document.addEventListener('shell:view', e => {
     const p = PLUGINS.find(x => `p-${x.id}` === e.detail.id);
@@ -54,6 +54,8 @@ function sections(S) {
   const { html, put } = window.markup;
   const SECTIONS = {
     fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, before: true, ok: 'One value serves every machine. A change saves at once.' },
+    // sd:16666: the sd.* keys in this machine's config.json that the page sets.
+    machine: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, before: true, ok: doc => `For ${doc.host}, the machine this dashboard runs on; each other machine keeps its own. A change saves at once.` },
     // sd:12087: each registered plugin's declared keys, named <prefix>.<key>; sd checks the manifest's pattern.
     plugins: { post: '/api/settings/plugin', name: k => k.key, ok: "Each registered plugin's declared settings. A change saves at once." },
     dashboard: { post: '/api/settings/row', name: k => k.key, before: true,
@@ -62,7 +64,9 @@ function sections(S) {
   const SOURCE = { database: 'workflow database', file: 'config.json on this machine', default: 'unset · default applies', unset: 'unset' };
   const LIST_SOURCE = { database: 'workflow database', unset: 'unset' };
   const KEYS = {};
-  const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.value === null ? html`<option value="" selected disabled>unset</option>` : ''}${k.choices.map(c => html`<option value="${c}"${c === k.value ? html` selected` : ''}>${c}</option>`)}</select>`
+  // What the select shows: an unset key the value it reads as, where the row names it (sd:16666).
+  const effective = k => k.source === 'default' ? k.value ?? k.default : k.value;
+  const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.choices.includes(effective(k)) ? '' : html`<option value="" selected disabled>${k.value || 'unset'}</option>`}${k.choices.map(c => html`<option value="${c}"${c === effective(k) ? html` selected` : ''}>${c}</option>`)}</select>`
     : html`<input class="fld" id="f-${k.key}" data-key="${k.key}" type="text" value="${k.value ?? ''}" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">`;
   // sd:15913: sd.status_companions as a picker in place of its text line: a repository, then a box per other repository,
   // ticked for each companion, the ticked ones first. The value is `<repo>=<other>[,<other>]` lines with `;` between, and
@@ -176,7 +180,7 @@ function sections(S) {
       for (const k of KEYS[id]) { AT[k.key] = id; k.drawn = document.getElementById(`f-${k.key}`).value; }
       held.forEach(putBack);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
-      document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
+      document.getElementById(`${id}-note`).textContent = doc[id] ? (typeof section.ok === 'function' ? section.ok(doc) : section.ok) + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
         : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
     for (const [key, text] of Object.entries(said)) say(key, text);

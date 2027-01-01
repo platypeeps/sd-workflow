@@ -4,7 +4,7 @@
   Views (sd:15772): General, Plugins, and one per registered plugin (SHELL_INSTALLED), which settings.js adds before the shell
   reads window.PAGE_VIEWS: a plugin's view holds its Update and Remove, its declared keys and the rows its pages declare.
   Data: /api/settings (settings_screen.document, sd:3989) for the Fleet section, the sd.* keys one value serves on every
-  machine, as sd config list reads them; a change posts /api/settings/fleet, which writes as sd config set does. Plugins (sd:12087) is
+  machine, as sd config list reads them; a change posts /api/settings/fleet, which writes as sd config set does. This machine (sd:16666) is the same for the builder sandbox, a key of this machine's config.json. Plugins (sd:12087) is
   the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
   plugin with its description and loaded commit, its Update and Remove, then each built-in one (sd:16113) with its Turn off or Turn on, and below the Install list and a folder field; each
   posts /api/settings/plugins, and a change waiting for a restart shows a Restart control that posts /api/settings/restart.
@@ -43,6 +43,11 @@
     <h2 class="label" id="fleet-h">Fleet</h2>
     <p class="note" id="fleet-note">Reading sd config…</p>
     <ul class="settings" id="fleet"></ul>
+  </section>
+  <section class="group" aria-labelledby="machine-h">
+    <h2 class="label" id="machine-h">This machine</h2>
+    <p class="note" id="machine-note">Reading sd config…</p>
+    <ul class="settings" id="machine"></ul>
   </section>
   <section class="group" aria-labelledby="dashboard-h">
     <h2 class="label" id="dashboard-h">Dashboard</h2>

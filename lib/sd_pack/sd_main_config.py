@@ -133,7 +133,7 @@ def config_set(args: argparse.Namespace) -> int:
 
 def replace_setting(dotted: str, value: str, **shown: str | None) -> tuple[object, bool]:
     """`config set`, for the dashboard's process too (sd:15112): the value replaced, and whether a row was written.
-    `before=`, the value its page showed, is checked with the row's write (sd:15942); a file line has no such check."""
+    `before=`, the value its page showed, is checked with the row's write (sd:15942) or under the file's lock (sd:16666)."""
     prefix, key = split_setting(dotted)
     declared, manifest_path = declared_config(prefix)
     if key not in declared:
@@ -171,6 +171,9 @@ def replace_setting(dotted: str, value: str, **shown: str | None) -> tuple[objec
             raise Refusal(f"machine config `{SETTINGS_KEY}` is not an object")
         mine = dict(settings(config, prefix))
         was = mine.get(key)
+        if "before" in shown and shown["before"] != (was if isinstance(was, str) else None):  # a page shows no other type
+            from sd_db.writes import SettingStale  # noqa: PLC0415 - a machine with no database has no page to pass `before`
+            raise SettingStale(f"{dotted} changed since it was read; read it again")
         mine[key] = value
         config[SETTINGS_KEY] = {**(stored or {}), prefix: mine}
         holder = next((r for r, p in recorded_prefixes(config).items() if p == prefix and r in registry(config)), None)

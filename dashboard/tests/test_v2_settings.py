@@ -232,6 +232,77 @@ class TheFleetSet(BrowserSession):
         self.assertIsNone(setting(self.home, "sd.fleet_owners"))
 
 
+class TheMachineSwitch(BrowserSession):
+    """sd:16666: Settings turns this machine's builder sandbox on and off, in its `config.json`, which the next build reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = pack_home(self) / "home"
+        self.lib = pack_module("sd_lib")
+        self.config = self.lib.machine_config_path()
+
+    def hold(self, value):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(json.dumps({"config": {"sd": {"builder_sandbox": value, "gate_slots": "4"}}}), encoding="utf-8")
+
+    def read(self):
+        [row] = settings_screen.document(now="2026-12-31T12:00:00+00:00")["machine"]
+        return row
+
+    def switch(self, value, before):
+        status, _, answer = self.post("/api/settings/fleet", {"key": "builder_sandbox", "value": value, "before": before})
+        return status, answer
+
+    def test_it_turns_on_and_off_in_this_machines_file_and_in_no_shared_row(self):
+        row = self.read()
+        self.assertEqual((row["key"], row["value"], row["source"], row["choices"]), ("builder_sandbox", None, "default", ["on", "off"]))
+        self.assertEqual(row["description"], self.lib.CORE_CONFIG["builder_sandbox"]["description"])
+        for value, before in (("on", None), ("off", "on")):
+            status, answer = self.switch(value, before)
+            self.assertEqual((status, answer), (200, {"key": "builder_sandbox", "value": value, "was": before, "database": False}))
+            self.assertEqual(self.lib.core_setting("builder_sandbox"), value)
+            self.assertEqual((self.read()["value"], self.read()["source"]), (value, "file"))
+        self.assertIsNone(setting(self.home, "sd.builder_sandbox"))
+
+    def test_it_names_this_machine_what_unset_reads_as_and_when_a_change_applies(self):
+        with mock.patch.object(settings_screen, "this_host", return_value="alpha-mac", create=True):
+            self.assertEqual(settings_screen.document(now="2026-12-31T12:00:00+00:00").get("host"), "alpha-mac")
+        self.assertEqual(self.read().get("default"), "off")
+        self.assertIn("A change applies to each builder started after it, a build's next fix round too; "
+                      "a running builder keeps what it started with.", self.read()["description"])
+
+    def test_a_write_without_the_pages_sign_in_is_refused(self):
+        """A sandboxed builder reaches the dashboard's port: it must not turn its own sandbox off."""
+        self.hold("on")
+        for headers in ({"Cookie": ""}, {"X-SD-CSRF": ""}, {"X-SD-CSRF": "0" * 64}):
+            status, _, answer = self.post("/api/settings/fleet", {"key": "builder_sandbox", "value": "off", "before": "on"}, **headers)
+            self.assertEqual(status, 403, (headers, answer))
+        self.assertEqual(self.lib.core_setting("builder_sandbox"), "on")
+
+    def test_a_switch_changed_since_the_page_read_it_is_a_409_and_stays(self):
+        self.hold("on")
+        for before in (None, "off"):
+            status, answer = self.switch("off", before)
+            self.assertEqual((status, answer.get("reload")), (409, True), answer)
+            self.assertIn("sd.builder_sandbox changed since it was read", answer["error"])
+        self.assertEqual(self.lib.core_setting("builder_sandbox"), "on")
+
+    def test_a_stored_value_that_is_neither_shows_and_the_switch_repairs_it(self):
+        for stored, shown in (("yes", "yes"), (True, None)):
+            self.hold(stored)
+            self.assertEqual(self.read()["value"], shown)
+            status, answer = self.switch("on", shown)
+            self.assertEqual((status, self.lib.core_setting("builder_sandbox")), (200, "on"), answer)
+            self.assertEqual(self.lib.core_setting("gate_slots"), "4", "another key of the file was dropped")
+
+    def test_another_value_or_another_machine_key_is_refused_and_writes_nothing(self):
+        for key, value in (("builder_sandbox", "maybe"), ("builder_sandbox", ""), ("builder_sandbox", "on\noff"), ("secrets_file", "~/keys.sh")):
+            status, _, answer = self.post("/api/settings/fleet", {"key": key, "value": value, "before": None})
+            self.assertEqual(status, 400, (key, value, answer))
+            self.assertNotIn("--shared", answer["error"])
+        self.assertFalse(self.config.exists())
+
+
 #: The fixture alpha plugin's description (sd:15418); beta declares none.
 ALPHA_SAYS = "Adds alpha's rows. For an operator who tries plugins."
 
@@ -2315,6 +2386,26 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
         self.assertEqual(out["R"]["out"], "Saved")
 
+    def test_this_machines_switch_is_a_section_of_its_own_and_saves_as_a_fleet_key_does(self):
+        """sd:16666: a stored value that is neither choice is shown as it is, not as the first choice, which reads as on.
+        Unset shows the value it reads as, off; a stored value that is no text is not unset, so it shows no choice."""
+        both = '<option value="on">on</option><option value="off">off</option>'
+        for value, source, options in ((None, "default", '<option value="on">on</option><option value="off" selected>off</option>'),
+                                       (None, "file", f'<option value="" selected disabled>unset</option>{both}'),
+                                       ("yes", "file", f'<option value="" selected disabled>yes</option>{both}')):
+            row = {"key": "builder_sandbox", "value": value, "source": source, "description": "Sandbox.", "choices": ["on", "off"], "default": "off"}
+            out = self.run_page("R.list = ELS.machine.html; R.note = ELS['machine-note'].textContent;"
+                                " fire('change', { dataset: { key: 'builder_sandbox' }, value: 'on' }); await flush();"
+                                " R.out = ELS['f-builder_sandbox-out'].textContent;",
+                                self.answer(f"[200, {{ key: 'builder_sandbox', value: 'on', was: {json.dumps(value)}, database: false }}]",
+                                            {**FLEET_DOC, "host": "alpha-mac", "machine": [row]}))
+            self.assertIn(f">{options}</select>", out["R"]["list"])
+            self.assertIn("sd.builder_sandbox", out["R"]["list"])
+            self.assertNotIn("builder_sandbox", out["list"])
+            self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "builder_sandbox", "value": "on", "before": value}, 64]])
+            self.assertEqual(out["R"]["out"], "Saved")
+        self.assertEqual(out["R"]["note"], "For alpha-mac, the machine this dashboard runs on; each other machine keeps its own. A change saves at once.")
+
     def test_a_replaced_value_that_differs_from_the_shown_one_is_named(self):
         out = self.run_page(self.CHANGE + " R.out = ELS['f-copilot_review-out'].textContent;",
                             self.answer("[200, { key: 'copilot_review', value: 'never', was: 'always', database: true }]"))
@@ -3240,7 +3331,7 @@ class TheViews(PluginsPage):
         self.assertEqual(re.findall(r'<div id="(view-[a-z]+)"( hidden)?>', HTML), [("view-general", ""), ("view-sidebar", " hidden"), ("view-plugins", " hidden")])
         self.assertIn('<div id="plugin-views"></div>', HTML)
         general = cut(r'<div id="view-general">.*?<div id="view-sidebar"', HTML)
-        self.assertEqual(re.findall(r'<h2 class="label" id="([a-z]+)-h">', general), ["fleet", "dashboard", "browser"])
+        self.assertEqual(re.findall(r'<h2 class="label" id="([a-z]+)-h">', general), ["fleet", "machine", "dashboard", "browser"])
         plugins = cut(r'<div id="view-plugins" hidden>.*?<div id="plugin-views">', HTML)
         self.assertEqual(re.findall(r'<h2 class="label" id="[a-z]+-h">([^<]+)</h2>', plugins), ["Installed", "Built in", "Available", "Plugin repositories"])
         # The restart note and the plugin verbs' status line sit above the views: each view shows them.
@@ -3251,7 +3342,7 @@ class TheViews(PluginsPage):
         show = "const show = id => { DOC_LISTENERS['shell:view'].forEach(f => f({ detail: { id } })); return [H1.textContent, ELS.subhead.textContent]; };\n"
         out = self.run_page(show + "R.said = ['general', 'sidebar', 'plugins', 'p-bb'].map(show);", self.answer("[500, {}]"))
         self.assertEqual(out["R"]["said"], [
-            ["General settings", "Fleet and Dashboard settings serve every machine. The rest stay in this browser."],
+            ["General settings", "Fleet and Dashboard settings serve every machine. This machine's and this browser's stay on each."],
             ["Sidebar settings", None], ["Plugins", "What extends the framework: install, update and remove."],
             ["Beta settings", "The bb plugin."]])
 
