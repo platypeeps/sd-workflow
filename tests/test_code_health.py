@@ -1425,7 +1425,6 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_pack/sd_lib.py": 4_509,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_ship_review.py": 2_917,
-    "lib/sd_pack/sd_skill_intake.py": 1_775,
     "lib/sd_pack/sd_status_cli.py": 3_843,
     "lib/sd_pack/sd_work.py": 2_083,
 }
@@ -1782,8 +1781,6 @@ UNSHIELDED = {
     "test_sd_ship_no_item.py": 1,
     "test_sd_ship_squash.py": 2,
     "test_sd_size_report.py": 5,
-    "test_sd_skill_adopt.py": 1,
-    "test_sd_skill_promotion.py": 1,
     "test_sd_skill_use.py": 2,
     "test_sd_store.py": 1,
     "test_sd_work.py": 8,

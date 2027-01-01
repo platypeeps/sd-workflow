@@ -34,7 +34,7 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import plugins
-from sd_db import runner_exec, votes, writes
+from sd_db import runner_exec, writes
 from support import with_built_ins  # type: ignore[import-not-found]
 
 from .test_workflow_actions import BrowserSession
@@ -59,17 +59,16 @@ def _checkout(connection):
 
 def _vote(payload, principal):
     def write(connection):
-        from sd_db import votes
-
-        return {"vote": votes.add(connection, _checkout(connection), payload["key"], payload["fields"])}
+        connection.execute("INSERT INTO vote (repo, key, topic, state, created_at, updated_at) VALUES (?, ?, ?, 'closed', '', '')",
+                           (_checkout(connection), payload["key"], payload["fields"]["topic"]))
+        connection.commit()
+        return {"vote": payload["key"]}
 
     return write
 
 
 def _votes(read):
-    from sd_db import votes
-
-    return {"rows": votes.rows(read.connection, repo=_checkout(read.connection))}
+    return {"rows": [dict(row) for row in read.connection.execute("SELECT * FROM vote WHERE repo = ?", (_checkout(read.connection),))]}
 
 
 def _look(handle):
@@ -272,7 +271,7 @@ class ThePluginHooks(Hooks):
         self.assertEqual(status, 200, body)
         status, _, body = self.request("/api/hoa/votes", headers={"Cookie": self.cookie})
         self.assertEqual([row["topic"] for row in json.loads(body)["rows"]], ["Réserve <b>"])
-        self.assertEqual(len(votes.rows(self.connection, repo="/repos/hoa")), 1)
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM vote WHERE repo = '/repos/hoa'").fetchone()[0], 1)
         for path in ("/api/tasks", "/api/queue", "/api/settings"):
             status, _, body = self.request(path, headers={"Cookie": self.cookie})
             self.assertEqual(status, 200, (path, body[:300]))

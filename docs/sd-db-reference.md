@@ -627,7 +627,7 @@ Migration 051 (sd:11217) folded `work-idea` into `idea` with area `work`, and `p
 `note.kind` is its own closed list of seven: `action`, `decision`, `proposal`, `question`, `comment`, `exec` and `status_change`.
 No word is in both lists since migration 056 (sd:11276) renamed the `followup` note kind `action`. Migration 032 (sd:3510) dropped the `proposal` and `dep` item kinds: neither had a producer or a row.
 Migration 046 (sd:7004) moved every `personal` and `skill-review` row to `task` and dropped both kinds.
-A to-do is a task in a repository; the catalogue files a skill review as a `task` whose `fields.skill_review.action` is `review` (`skills_catalog.is_review`).
+A to-do is a task in a repository; the catalogue files a skill review as a `task` whose `fields.skill_review.action` is `review`.
 
 - An `action` note hangs off an item and is resolved against it (`sd task note <item> --kind action`).
   A `followup` item stands on its own (`sd task add --kind followup`).
@@ -728,6 +728,7 @@ refresh_copy(sys.argv[2:], sys.argv[1], report=print)' ~/.local/share/sd/preview
 
 ## `sd votes`: board votes
 
+The command ships with the hoa plugin (sd:16812): without it, `sd votes` refuses and names it. The `vote` table is the library's.
 `sd votes add|edit|list|show|import` keeps a board's votes in the `vote` table, one row per vote, keyed by its checkout and a key such as `CI-1` (pack sd:8050).
 Run it from the checkout, or name one with `--belongs-to PATH`; `list`, `show` and the writes take `--json`.
 `import FILE` loads a CSV with `votes.csv`'s columns in one transaction: a key the checkout holds is updated, and a second run changes nothing.

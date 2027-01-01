@@ -3157,8 +3157,8 @@ class SiblingTests(unittest.TestCase):
     def test_a_sibling_that_defines_a_dataclass_loads(self) -> None:
         # The dataclass decorator looks the module up by name while it is
         # built; an unregistered module failed with AttributeError (sd:3560).
-        adopt = sd_lib.sibling("sd_skill_adopt", "sd_skill_adopt_cli.py")
-        self.assertEqual(adopt.Finding("warn", "rule", 1).line, 1)
+        report = sd_lib.sibling("sd_size_report", "sd_size_report_cli.py")
+        self.assertEqual(report.Size(1, 2, 3).lines, 1)
 
 
 class RepoDeclarationTests(Fixture):

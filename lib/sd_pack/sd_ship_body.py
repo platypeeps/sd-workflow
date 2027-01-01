@@ -1181,7 +1181,7 @@ _AGENT = r"\b(?:claude|anthropic|codex|openai|chatgpt)\b"
 #: session trailer; an authorship trailer naming an agent (`Co-Authored-By`, `Assisted-by`,
 #: `Generated-by`); or a "Generated with/by" footer naming one, after any emoji. The forms
 #: are those this repository's history holds. `Authored-with: <entry>/<vendor>` is the pack's
-#: own record, which `skills_catalog._authorship` reads for review independence: it stays.
+#: own record, which the skills plugin's catalog reads for review independence: it stays.
 _ATTRIBUTION = re.compile(
     r"(?i)(?:claude-session:"
     r"|(?:co-authored-by|assisted-by|generated-by):.*" + _AGENT +

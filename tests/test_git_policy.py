@@ -74,8 +74,6 @@ VARIANTS = {
                       "hook said; git_output drops it (sd:15670)",
     "lib/sd_pack/sd_lane_checks.py": "reads diffs and blobs as bytes, pipes a patch into `apply --check` on a "
                         "scratch index, and reads its exit 1 as the answer; moved from sd_lane.py (sd:11310)",
-    "lib/sd_pack/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
-                              "fetch from GitHub outlasts 15 s (sd:3560)",
     "lib/sd_pack/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
                              "unstripped paths, and a fetch or cherry-pick outlasts 15 s (pack sd:9709)",
     "lib/sd_pack/sd_review_lenses.py": "reads a changed document's blob as bytes and raises on a failed read; "

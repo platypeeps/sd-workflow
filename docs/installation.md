@@ -22,44 +22,22 @@ the framework owns.
 ## Skill paths and intake
 
 The split is not a ranking. A path says which skills are steps in one
-sequence somebody actually runs, and that is what these three say.
-`sd skill list` prints the date of each skill's last use, and `--usage`
-adds its recorded uses; the weekly KISS audit lists the unused ones. A
+sequence somebody actually runs, and that is what these three say. A
 skill in `contrib/` is one command away, and use is what moves it.
 
-`sd skill review <name> --eval FILE` asks whether a skill's text beats the
-bare model. FILE names a model and at least five distinct prompts, each with
-patterns the answer must hold and must not. A script checks both answers; a tie
-counts against the skill, and five prompts pass only when the skill wins all
-five. It scores the answers recorded beside FILE and runs no model, unless
-`--max-runs N` allows N paid runs for the missing ones.
+The commands over the skills ship with the skills plugin of the public
+plugin repository, as the board votes, `sd votes`, ship with its hoa plugin.
+Register the skills one from a checkout of that repository:
 
-`sd skill intake <GitHub URL>` judges an outside skill against the installed
-set: its risk, its overlap with installed skills and its value, then a verdict
-of install, fold or decline. It installs nothing until `--approve` names the
-revision the report printed; the skill then lands in `contrib/` and records its
-source URL and commit. `sd skill intake <name>` fetches that source again,
-shows the diff and updates only on the same kind of approval.
-`sd skill intake --track <repo URL>` adds a source repository to the tracked
-list, one workflow database setting row (`skills.intake_repos`). Until that
-row is first written, the list is read from the installed skills' Provenance,
-the `skills` CLI's `~/.agents/.skill-lock.json`, and the GitHub origin of any
-git checkout a user skill links into. `--refresh <repo URL>` judges each skill
-there and lists the new and changed ones, each with its approval line; it
-installs nothing. With `--apply` it also installs the new revision of each
-installed skill whose verdict is install, and prints each one's rollback. `--untrack` stops tracking, and installed skills stay.
-`--track <repo URL> --kind watch` watches a repository instead: it installs
-nothing and gets one item to hold its notes. Its `--refresh` digests the
-commits, tags and changed docs on the default branch since its pin; the
-first refresh sets the pin. `--tracked` lists watch entries apart, as
-`watched` in its JSON: `repos` holds skill sources only. Any `--track` writes a list still read from the
-seed, so refresh records stick.
-An install keeps the copy it replaced. `sd skill intake <name> --rollback`
-shows the swap back to that copy, and `--approve` makes it; a second
-rollback undoes the first. It refuses a locally edited copy, and a pack
-skill git already holds: revert that commit through the lane. The intake
-report and the rollback report list the pack skills whose Lineage or
-Provenance names the same repository, with the commits that added it.
+```bash
+sd plugin add <sd-plugins checkout>/skills
+```
+
+Then `sd skill list` prints each skill's last use, `sd skill promote` and
+`demote` file the task that moves one, `sd skill review` and `intake` judge
+them, `sd skill-adopt` takes an outside one in, and the dashboard shows
+Skills. Without the plugin each refuses and names it. `sd skill scan`, which
+records each skill's use, is the pack's own and needs no plugin.
 
 ## What it writes on a machine
 
@@ -254,8 +232,9 @@ That file is both the installed artifact and its documentation.
 
 `skills/` and `contrib/` also hold the skills these commands draw on —
 knowledge and procedure with no standing side-effect authority, loaded when
-relevant rather than invoked. They are not listed here: `sd skill list`
-reads both roots, which are the only two inventories that cannot go stale.
+relevant rather than invoked. They are not listed here: the two folders
+are the only inventories that cannot go stale, and `sd skill list`, from the
+skills plugin, reads both.
 
 `sd-handoff` is the named surface in `contrib/`.
 The default installer skips it until `sd skill promote` puts it on a path.
