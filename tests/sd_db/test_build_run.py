@@ -13583,6 +13583,32 @@ class Sweep(Case):
         self.assertEqual(build_run.sweep(self.db), [str(work)])
         self.assertFalse(work.exists())
 
+    def test_a_carriage_return_in_a_name_is_read_as_git_gave_it(self):
+        """Review of build/sd-5429: a text-mode read turned "\\r\\n" in a name into "\\n", one character, so `a?b`
+        declared a file it does not name and the sweep deleted it."""
+        work = self.blocked()
+        self.done()
+        exclude(work, "reports/\n")
+        (work / "reports").mkdir()
+        mine = work / "reports" / "a\r\nb"
+        mine.write_text("mine\n")
+        self.generated("reports/a?b")
+        self.assertEqual(build_run.sweep(self.db), [])
+        self.assertEqual(mine.read_text(), "mine\n")
+        self.assertEqual(build_run.kept_files(("git",), str(work), generated=("reports/a?b",)),
+                         "!! reports/a\\x0d\\x0ab")
+
+    def test_a_name_that_does_not_decode_keeps_the_tree(self):
+        """Review of build/sd-5429: a status that is no UTF-8 gives no answer, so the tree stays."""
+        work = self.blocked()
+        self.done()
+        self.generated("reports/")
+        with patch_family(build_run, "_read_bytes", lambda *args, **kwargs: b"!! reports/\xff\0"):
+            with self.assertRaises(build_run.Unread):
+                build_run.kept_files(("git",), str(work), generated=("reports/",))
+            self.assertEqual(build_run.sweep(self.db), [])
+        self.assertTrue(work.exists())
+
     def test_an_undeclared_ignored_file_keeps_the_tree_and_every_declared_path(self):
         """sd:10752: one ignored file the repo does not declare keeps the tree whole; nothing is deleted."""
         work = self.blocked()

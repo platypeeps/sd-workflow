@@ -221,8 +221,13 @@ def kept_files(git: Collection[str], work: str, *, env: dict | None = None,
     manifest. Every other caller keeps the plain read, where such a folder is still a file the run holds.
     """
     # `-z`: without it git quotes a name with a space, and no quoted name reads as declared (sd:16738).
-    entries = _read([*git, "-C", work, "status", "--porcelain", "-z", "--ignored", "--untracked-files=all"],
-                    env=env).split("\0")
+    # Bytes, as a text-mode read turns "\r\n" in a name into "\n", and a pattern may declare that other name.
+    status = _read_bytes([*git, "-C", work, "status", "--porcelain", "-z", "--ignored", "--untracked-files=all"],
+                         env=env)
+    try:
+        entries = status.decode().split("\0")
+    except UnicodeDecodeError as error:
+        raise Unread(f"the status of {work} did not decode: {error}") from None
     def rebuilt(line: str) -> bool:
         # Folder parts only: git ends an ignored folder with "/", so a file of that name is no cache.
         parts = line[3:].split("/")[:-1]
