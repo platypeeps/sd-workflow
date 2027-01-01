@@ -39,7 +39,9 @@ shows. A plugin whose runs pass no prefix to `realm_sweep.ask` is recorded
 nowhere, so it is not listed; one with a budget says "no run recorded". Plugin
 rows name the `claude` entry, so they raise its bill's spend; the scorecard
 leaves them out. The dollars are the run's own `total_cost_usd`: list prices
-on a subscription, not money billed.
+on a subscription, not money billed. A resumed session reports its running
+total there, so each row holds what it grew by (sd:16668). Builder rows written
+before that, with no `call_id`, hold the running total: their sum is too high.
 
 CI health reads the merge lane's gate runs (sd:5473): the last
 checkpoint of each lane entry (`reads.lane_entries`) that ended in the last 7
