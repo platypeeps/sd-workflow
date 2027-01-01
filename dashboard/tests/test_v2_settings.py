@@ -246,8 +246,7 @@ class TheMachineSwitch(BrowserSession):
         self.config.write_text(json.dumps({"config": {"sd": {"builder_sandbox": value, "gate_slots": "4"}}}), encoding="utf-8")
 
     def read(self):
-        [row] = settings_screen.document(now="2026-12-31T12:00:00+00:00")["machine"]
-        return row
+        return settings_screen.document(now="2026-12-31T12:00:00+00:00")["machine"][0]
 
     def switch(self, value, before):
         status, _, answer = self.post("/api/settings/fleet", {"key": "builder_sandbox", "value": value, "before": before})
@@ -263,6 +262,20 @@ class TheMachineSwitch(BrowserSession):
             self.assertEqual(self.lib.core_setting("builder_sandbox"), value)
             self.assertEqual((self.read()["value"], self.read()["source"]), (value, "file"))
         self.assertIsNone(setting(self.home, "sd.builder_sandbox"))
+
+    def test_the_exempt_repositories_are_the_next_row_and_save_beside_the_switch(self):
+        """sd:16741: the builders of a listed repository run unsandboxed while the switch stays on."""
+        self.hold("on")
+        rows = settings_screen.document(now="2026-12-31T12:00:00+00:00")["machine"]
+        self.assertEqual([row["key"] for row in rows], ["builder_sandbox", "builder_sandbox_exempt"])
+        self.assertEqual((rows[1]["value"], rows[1]["source"], rows[1]["choices"]), (None, "default", None))
+        for value, before, status in (("~/repos/example-game", None, 200), ("example-game", "~/repos/example-game", 400),
+                                      ("~/repos/other", None, 409)):
+            answered, _, answer = self.post("/api/settings/fleet", {"key": "builder_sandbox_exempt", "value": value, "before": before})
+            self.assertEqual(answered, status, answer)
+            self.assertEqual(self.lib.core_setting("builder_sandbox_exempt"), "~/repos/example-game")
+        self.assertEqual(self.lib.core_setting("builder_sandbox"), "on")
+        self.assertIsNone(setting(self.home, "sd.builder_sandbox_exempt"))
 
     def test_it_names_this_machine_what_unset_reads_as_and_when_a_change_applies(self):
         with mock.patch.object(settings_screen, "this_host", return_value="alpha-mac", create=True):

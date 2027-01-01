@@ -97,8 +97,8 @@ FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "s
          "run_limit", "preview")
 
 #: The `sd.*` keys of this machine alone that the page sets, each with what unset reads as (sd:16666): the sandbox of
-#: the builders it starts.
-MACHINE = {"builder_sandbox": "off"}
+#: the builders it starts, and the repositories exempt from it (sd:16741).
+MACHINE = {"builder_sandbox": "off", "builder_sandbox_exempt": None}
 
 #: Plain names for the deep review's settings, where the key's last word is not one.
 DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at once"}
