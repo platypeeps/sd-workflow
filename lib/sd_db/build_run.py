@@ -167,6 +167,8 @@ from .writes import add_note, now, policy_base, record_cost
 MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,200}")
 #: The most models one row names; a run that reports more records none.
 MODELS_MAX = 8
+#: A Claude session id a cost row keeps as its `call_id`.
+SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,200}")
 #: Between the names of a run that used several: no model id holds it, so the row reads back unambiguously.
 MIXED = " + "
 #: How `unfinished` names a worktree the builder left dirty, its path and ` dirty` next.
@@ -201,11 +203,18 @@ def _amount(value, kind) -> float | int | None:
 def record_claude(connection, final: dict, **row) -> None:
     """One `run` cost row from a `claude -p` result: its tokens, model and dollars, on the claude entry's bill.
 
-    `row` says whose run it is: a builder's build and pass, or a plugin (sd:15847)."""
+    `row` says whose run it is: a builder's build and pass, or a plugin (sd:15847). `total_cost_usd` is the running
+    total of a resumed session, so the row holds what it grew by since the session's earlier rows (sd:16668)."""
     usage = final.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     usd = _amount(final.get("total_cost_usd"), (int, float))
-    row = dict(source="run", tokens_in=_amount(usage.get("input_tokens"), int),
+    session = final.get("session_id")
+    session = session if isinstance(session, str) and SESSION_ID.fullmatch(session) else None
+    if usd is not None and session is not None:
+        charged = connection.execute("SELECT COALESCE(SUM(usd), 0.0) FROM cost WHERE call_id = ?", (session,)).fetchone()[0]
+        # A total under what is charged is no running total but the call's own; the margin is the sum's rounding.
+        usd = max(usd - charged, 0.0) if usd > charged - 1e-6 else usd
+    row = dict(source="run", call_id=session, tokens_in=_amount(usage.get("input_tokens"), int),
                tokens_out=_amount(usage.get("output_tokens"), int),
                usd=None if usd is None else float(usd), model=reported_model(final), **row)
     provider, bill = claude_entry(connection)

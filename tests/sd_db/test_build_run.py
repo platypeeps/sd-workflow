@@ -1419,6 +1419,36 @@ class Supervise(Case):
                 self.assertIsNone(reported(final))
         self.assertEqual(reported({"modelUsage": {"m": {"costUSD": float("nan")}}}), "m")
 
+    def test_a_fix_round_is_charged_its_own_cost_not_the_session_total_again(self):
+        """sd:16668: `total_cost_usd` of a resumed session is the session's running total, so each fix round's row
+        held the whole build again: 749 of 1,575 recorded USD read as fix rounds in a week that spent 160 on them."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix"], sd_review=["blocking", "clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        run = self.bundle["id"]
+        self.assertEqual(len(self.calls("claude")), 2)
+        self.assertEqual(build.run_spent(self.db, run), 0.42, "the fake's session ends at 0.42 after both calls")
+
+    def test_each_call_of_a_session_is_charged_what_its_total_grew_by(self):
+        """sd:16668: also over two runs that resume one session. A total under what is charged is no running total,
+        so it is the call's own; a result that names no session, or no dollars, is charged as it was."""
+        def charged(total, session="session-a", **row):
+            build_run.record_claude(self.db, {"total_cost_usd": total, "session_id": session}, **row)
+            return self.db.execute("SELECT usd FROM cost ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+        self.assertEqual(charged(0.1, pass_="run-1"), 0.1)
+        self.assertAlmostEqual(charged(0.3, pass_="run-1"), 0.2)
+        self.assertAlmostEqual(charged(0.6, pass_="run-2"), 0.3)
+        self.assertAlmostEqual(charged(0.6), 0.0, msg="a call that cost nothing, whatever the sum rounds to")
+        self.assertIsNone(charged(None))
+        self.assertAlmostEqual(charged(1.0), 0.4)
+        self.assertEqual(charged(0.25), 0.25)
+        self.assertEqual(charged(2.0, session="session-b"), 2.0)
+        for session in (None, "", 7, ["session-a"], "session-a\ud800", "session-a\n"):
+            with self.subTest(session=session):
+                self.assertEqual(charged(2.0, session=session), 2.0)
+
     def test_a_builder_cost_row_names_its_provider_and_bill(self):
         """sd:10400: the builder is `claude -p`, so its row names the claude entry and the bill the registry gives it."""
         shutil.copy(Path(__file__).resolve().parents[2] / "providers.yaml", self.database.parent / "providers.yaml")
@@ -3698,6 +3728,15 @@ class Supervise(Case):
     def test_a_brief_with_no_jira_key_asks_for_no_opening_line(self):
         self.press()
         self.assertEqual(self.supervisor().brief()["jira"], "")
+
+    def test_the_checklist_names_a_state_the_change_does_not_handle(self):
+        """sd:16668: the cause behind most blockers of the 20 costliest builds had no class, so no brief named it."""
+        self.press()
+        for text in ("Requeueing a build erases its earlier finished run", "A reverted slice can authorize shipping",
+                     "Existing records crash the page after upgrade", "Closed follow-ups still instruct reviewers"):
+            add_note(self.db, self.items[0], "comment", f"{build.ROUND_BLOCKERS}- lib/a.py:1 {text}")
+        self.assertIn("- a state a stored row can hold that the change does not handle: cancelled, closed, reverted, "
+                      "pre-upgrade (4)\n", self.supervisor().brief()["checklist"])
 
     def test_a_brief_with_no_recorded_round_has_no_checklist(self):
         """sd:9770: no recorded blocker, no checklist."""

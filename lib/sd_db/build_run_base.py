@@ -85,6 +85,8 @@ BLOCKER_CLASSES = (
      "a fix or branch with no test that failed before it"),
     (re.compile(r"\b(path|symlink|outside|traversal|home directory)\b", re.I),
      "paths: symlinks, relative paths, and writes outside the intended root"),
+    (re.compile(r"\b(cancel\w*|closed|reopen\w*|requeu\w*|revert\w*|disabled|upgrade\w*|legacy)\b", re.I),
+     "a state a stored row can hold that the change does not handle: cancelled, closed, reverted, pre-upgrade"),
 )
 CHECKLIST_TOP = 10
 CHECKLIST_DAYS = 30
