@@ -331,13 +331,13 @@ CODEX = '''#!{python}
 import json, pathlib, sys
 argv = sys.argv[1:]
 if argv[:1] == ["exec"]:
-    sys.stdin.read()
+    word = sys.stdin.read().rpartition("Read probe: ")[2].strip()  # returned, or the answer counts as no review
     subject = pathlib.Path(argv[argv.index("-C") + 1], "sum.py").read_text()  # Codex reads the checkout itself
     said = "the total is wrong" if "total = 1" in subject else "" if "sum(" in subject else "the change did not arrive"
     pathlib.Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps({{"findings": [
         {{"path": "sum.py", "line": 1, "severity": "high", "summary": said, "family": "correctness",
           "evidence": "python3 -i sum.py leaves total at 1, sum.py:1", "instances": ["sum.py:1"], "base": "lacks"}}] if said else [],
-        "verdicts": [] if said else [{{"id": "B1", "verdict": "fixed", "evidence": "sum.py:1 adds the amounts"}}]}}))
+        "read_word": word, "verdicts": [] if said else [{{"id": "B1", "verdict": "fixed", "evidence": "sum.py:1 adds the amounts"}}]}}))
 elif argv[:2] == ["debug", "prompt-input"]:
     print(json.dumps([{{"type": "message", "role": "developer", "content": [{{"type": "input_text", "text": "none"}}]}}]))
 else:
