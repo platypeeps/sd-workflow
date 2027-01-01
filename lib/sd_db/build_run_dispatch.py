@@ -674,7 +674,8 @@ def sandbox_argv(env: dict) -> list[str]:
 
     Past the worktree and the temp folder, a command writes only what the builder's own steps need: the workflow
     database (`sd task note`), the gate's slot locks, without which its test runs ignore the machine's cap, and the
-    RAM disk tests use. A satellite reaches its hub. The `standard` preset hides the SSH and AWS keys.
+    RAM disk tests use. A satellite reaches its hub. The `standard` preset hides the SSH and AWS keys. Tests start
+    servers on 127.0.0.1; Claude Code's one switch for that opens every local port, on macOS alone (sd:16661).
     """
     lib = _pack_module("sd_lib")
     try:
@@ -691,7 +692,8 @@ def sandbox_argv(env: dict) -> list[str]:
     box = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
            "filesystem": {"allowWrite": writes},
            "credentials": {"preset": "standard", "files": hidden},
-           "network": {"allowedDomains": [host for host in (named.host, named.address) if host] if named else []}}
+           "network": {"allowedDomains": [host for host in (named.host, named.address) if host] if named else [],
+                       "allowLocalBinding": True}}
     return ["--settings", json.dumps({"sandbox": box}), "--append-system-prompt", SANDBOX_BRIEF]
 
 

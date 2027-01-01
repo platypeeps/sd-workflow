@@ -1324,7 +1324,8 @@ class Supervise(Case):
                              [store, f"{store}-wal", f"{store}-shm", str(self.root / "slots"), "/example/ram"])
             self.assertEqual(box["credentials"], {"preset": "standard",
                                                   "files": [{"path": str(self.root / "keys.sh"), "mode": "deny"}]})
-            self.assertEqual(box["network"]["allowedDomains"], [])
+            self.assertEqual(box["network"], {"allowedDomains": [], "allowLocalBinding": True},
+                             "sd:16661: tests start servers on 127.0.0.1; no other host opens")
             self.assertIn("sandbox blocked", argv[argv.index("--append-system-prompt") + 1])
 
     def test_a_sandboxed_builder_on_a_satellite_may_reach_the_hub(self):
