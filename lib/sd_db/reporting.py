@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from . import reads, runner, ship, workflow
+from . import runner, ship, weekly, workflow
 from .database import transaction
 from .writes import (
     PARKED,
@@ -1282,11 +1282,10 @@ def observed_action(connection, action, *, item=None, channel="dashboard"):
 
 
 def metrics(connection, *, now):
-    since, until = reads._week(now)
-    upper = until + "T23:59:59Z"
-    actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    delivered = connection.execute("SELECT count(*) FROM item WHERE shipped_at BETWEEN ? AND ?", (since, upper)).fetchone()[0]
-    return {"since": since, "until": until, "recorded_requests": actions,
+    since, until = weekly._week(now)
+    actions = connection.execute("SELECT count(*) FROM state WHERE kind='checkpoint' AND key='operator-action' AND timestamp >= ? AND timestamp < ?", (since, until)).fetchone()[0]
+    reviews = connection.execute("SELECT count(*) FROM build WHERE role='reviewer' AND ended >= ? AND ended < ?", (since, until)).fetchone()[0]
+    delivered = connection.execute("SELECT count(*) FROM item WHERE shipped_at >= ? AND shipped_at < ?", (since, until)).fetchone()[0]
+    return {"since": since + "Z", "until": until + "Z", "recorded_requests": actions,
             "finished_review_attempts": reviews, "recorded_deliveries": delivered,
             "interpretation": "Observed database events. Requests may come from a person or an agent; they do not measure human interventions, time saved or adoption."}
