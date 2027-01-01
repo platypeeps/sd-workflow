@@ -9,6 +9,8 @@ A failed list is named and lists nothing. A refused set answers the pack's reaso
 (`before`), and a row that changed since refuses with 409, as the rows below do (sd:15942): a companions tick sends the
 whole value, so one built on an older read replaced a change made since.
 
+This machine (sd:16666) is the same path for the keys in `MACHINE`, which the pack keeps in this machine's `config.json`.
+
 The Plugins section (sd:12087) is the same path, with no `before`, for each registered plugin's declared keys: the plugin list
 names the prefixes that declare `config`, `sd config list <prefix>` reads each, and a set is
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
@@ -91,6 +93,9 @@ PREFIX = re.compile(r"[a-z]{2,8}")
 FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
          "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard",
          "run_limit", "preview")
+
+#: The `sd.*` keys of this machine alone that the page sets (sd:16666): the sandbox of the builders it starts.
+MACHINE = ("builder_sandbox",)
 
 #: Plain names for the deep review's settings, where the key's last word is not one.
 DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at once"}
@@ -497,18 +502,18 @@ def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
     return [row for rows, _ in read for row in rows], "; ".join(why for _, why in read if why)
 
 
-def _fleet() -> list[dict]:
+def _core() -> dict:
     listed = pack_call("sd_main_config", "config_values", "sd")
-    return [_row(key, listed[key]) for key in FLEET]
+    return {"fleet": [_row(key, listed[key]) for key in FLEET], "machine": [_row(key, listed[key]) for key in MACHINE]}
 
 
 def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
-    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read. With a
+    """The Fleet, This machine and Plugins sections: each key's row, or None with the reason its list was not read. With a
     connection, the Plugins section's registered plugins, the Install list and what waits for a restart too."""
     try:
-        doc: dict = {"read": now, "fleet": _fleet(), "reason": ""}
+        doc: dict = {"read": now, **_core(), "reason": ""}
     except ValueError as failed:
-        doc = {"read": now, "fleet": None, "reason": str(failed)}
+        doc = {"read": now, "fleet": None, "machine": None, "reason": str(failed)}
     # sd:15913: each registered repository as the `repo` table spells it, the spelling `sd.status_companions` holds, for
     # the row's picker. None with no connection: the page then keeps the plain field, as an empty list would mark every
     # repository the value names as not registered. A table that does not read raises, as the Install list's read does.
@@ -534,11 +539,11 @@ def _unset_hint(name: str) -> str:
 def request(payload) -> object:
     """`POST /api/settings/fleet {key, value, before}`: the write `sd config set` makes, or `ValueError` (400) before it."""
     key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
-    if (set(payload) != {"key", "value", "before"} or key not in FLEET or not isinstance(value, str)
+    if (set(payload) != {"key", "value", "before"} or key not in FLEET + MACHINE or not isinstance(value, str)
             or not (before is None or isinstance(before, str))):
-        raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join(FLEET)}.")
+        raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join(FLEET + MACHINE)}.")
     value = value.strip()
-    if not value or value.startswith("-"):
+    if key in FLEET and (not value or value.startswith("-")):  # a machine key has no shared row to unset
         raise ValueError(_unset_hint(f"sd.{key}"))
     return lambda connection: _set("sd", key, value, before=before)
 

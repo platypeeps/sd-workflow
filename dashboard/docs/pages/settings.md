@@ -14,6 +14,13 @@ was typed and gives sd's reason. A set whose answer is lost may have
 committed, so the page says the outcome is unknown and reads the values
 again. A failed list names its reason and draws no row.
 
+This machine (sd:16666) comes next: `sd.builder_sandbox`, on or off for the
+unattended builders this machine starts. It has the same read and the same
+post, but the pack keeps it in this machine's `config.json`, so it has no
+shared row. The next builder that starts reads it; one that runs keeps what it
+started with. A stored value that is neither `on` nor `off` shows as it is, and
+a choice replaces it.
+
 Dashboard (sd:5109) holds the lists other pages read, one workflow database
 row each (`sd_db.writes.set_setting`), never a config file, and the adversarial
 review's model and effort. A single value posts `/api/settings/row {key, value,
@@ -63,7 +70,7 @@ in the browser's storage, so another browser keeps its own.
 
 ## In Help (260)
 
-- [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys one value serves on every machine; under This machine, the sandbox for the unattended builders it starts, on or off; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; and each GitHub owner's policy preset.
 
 ## In Help (280)
 
