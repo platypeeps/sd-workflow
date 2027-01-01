@@ -8,12 +8,13 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from sd_db import connect, create_item, reporting, weekly
 from sd_db.migrate import initialise
 from sd_db.writes import create_build, record_state
 
-from .support import repository
+from .support import git, repository
 
 
 def stamp(at: datetime) -> str:
@@ -66,6 +67,60 @@ class TheWindow(Weekly):
                 self.assertEqual(dict(found["cost_per_shipped"].inputs)["week"],
                                  f"{start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
                 self.db.execute("ROLLBACK TO week")
+
+
+class TheHistoriesRead(Weekly):
+    """sd:16712: a history nobody could read is not one that holds no revert."""
+
+    NOW = "2026-09-06T12:00:00Z"
+
+    def setUp(self):
+        super().setUp()
+        at = datetime(2026, 9, 5, 12, tzinfo=timezone.utc)
+        self.empty, self.quiet, self.reverted, self.slow = (self.tmp / name for name in ("empty", "quiet", "reverted", "slow"))
+        self.gone = self.tmp / "gone"
+        for root in (self.quiet, self.reverted, self.slow):
+            repository(root)
+        subprocess.run(["git", "init", "-q", str(self.empty)], check=True, capture_output=True)
+        self.commit(self.reverted, "fix: one", at)
+        self.commit(self.reverted, 'Revert "fix: one"', at)
+        item = create_item(self.db, kind="task", title="Shipped")
+        self.db.execute("UPDATE item SET status = 'done', shipped_at = ? WHERE id = ?", (stamp(at), item))
+        real = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            if str(self.slow) in argv:
+                raise subprocess.TimeoutExpired(argv, 20)
+            return real(argv, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(weekly.subprocess, "run", run))
+
+    def test_reverts_and_commits_say_which_histories_they_count(self):
+        none = ("commits whose subject starts with Revert", "none")
+        revert = (str(self.reverted), 'Revert "fix: one"')
+        for name, roots, reverts, commits, inputs in (
+                ("no commit yet", [self.empty], 0.0, 0.0, [("repositories read", "1 of 1"), none]),
+                ("nothing this week", [self.quiet], 0.0, 0.0, [("repositories read", "1 of 1"), none]),
+                ("a revert", [self.reverted], 1.0, 2.0, [("repositories read", "1 of 1"), revert]),
+                ("timeout", [self.slow], None, None, [("repositories read", "0 of 1"), ("not read", str(self.slow))]),
+                ("missing", [self.gone], None, None, [("repositories read", "0 of 1"), ("not read", str(self.gone))]),
+                ("no repository", [], None, None, [("repositories read", "0 of 0")]),
+                ("mixed", [self.gone, self.quiet, self.reverted, self.slow], 1.0, 2.0,
+                 [("repositories read", "2 of 4"), ("not read", f"{self.gone}, {self.slow}"), revert])):
+            with self.subTest(name):
+                found = self.numbers(self.NOW, *roots)
+                self.assertEqual((found["reverts"].value, found["commits_per_shipped"].value), (reverts, commits))
+                self.assertEqual(list(found["reverts"].inputs), inputs)
+                self.assertEqual([each for each in found["commits_per_shipped"].inputs if each[0] in ("repositories read", "not read")],
+                                 [each for each in inputs if each[0] in ("repositories read", "not read")])
+
+    def test_a_subject_that_is_not_utf8_is_still_read(self):
+        who = b"Fixture <fixture@example.invalid> 1788609600 +0000"  # 2026-09-05T12:00:00Z; written raw, as `git commit` repairs it
+        raw = b"tree " + git(self.quiet, "rev-parse", "HEAD^{tree}").encode() + b"\nauthor " + who + b"\ncommitter " + who + b"\n\nRevert caf\xe9\n"
+        made = subprocess.run(["git", "-C", str(self.quiet), "hash-object", "-t", "commit", "-w", "--stdin"], input=raw, check=True,
+                              capture_output=True).stdout.decode().strip()
+        git(self.quiet, "update-ref", "HEAD", made)
+        self.assertEqual(self.numbers(self.NOW, self.quiet)["reverts"].value, 1.0)
 
 
 if __name__ == "__main__":

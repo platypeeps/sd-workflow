@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 from dataclasses import dataclass
@@ -37,19 +38,20 @@ def _week(now: str) -> tuple[str, str]:
     return (end - timedelta(days=7)).isoformat(), end.isoformat()
 
 
-def _git_log(path: Path, since: str, until: str) -> list[str]:
-    """Commit subjects in a repository's week, or nothing when it cannot be read. Git counts its `--until` second in."""
+def _git_log(path: Path, since: str, until: str) -> list[str] | None:
+    """Commit subjects in a repository's week, or None when its history cannot be read: no checkout, a timeout, a Git
+    failure (sd:16712). A repository with no commit yet reads as empty. Git counts its `--until` second in."""
     last = datetime.fromisoformat(until) - timedelta(seconds=1)
     try:
         done = subprocess.run(
             ["git", "-C", str(path), "log", "--no-merges",
              f"--since={since}+00:00", f"--until={last.isoformat()}+00:00", "--format=%s"],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, errors="replace", timeout=20, env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
     if done.returncode != 0:
-        return []
+        return [] if "does not have any commits yet" in done.stderr else None
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
@@ -108,11 +110,14 @@ def weekly_numbers(
             row["path"]
             for row in connection.execute("SELECT path FROM repo ORDER BY path").fetchall()
         ]
-    subjects: list[tuple[str, str]] = []
-    for path in repo_paths:
-        for subject in _git_log(paths.disk(path), since, until):
-            subjects.append((path, subject))
+    logs = {path: _git_log(paths.disk(path), since, until) for path in repo_paths}
+    unread = [path for path, log in logs.items() if log is None]
+    subjects = [(path, subject) for path, log in logs.items() for subject in log or ()]
     reverts = [pair for pair in subjects if pair[1].startswith("Revert")]
+    # With no history read, a count of 0 is no evidence of none (sd:16712).
+    readable = len(logs) > len(unread)
+    coverage = (("repositories read", f"{len(logs) - len(unread)} of {len(logs)}"),
+                *([("not read", ", ".join(unread))] if unread else []))
 
     return [
         Number(
@@ -130,11 +135,11 @@ def weekly_numbers(
         Number(
             key="commits_per_shipped",
             label="framework commits per shipped item",
-            value=(len(subjects) / count) if count else None,
+            value=(len(subjects) / count) if count and readable else None,
             unit="commits",
             inputs=(
                 ("commits", str(len(subjects))),
-                ("repositories", str(len(repo_paths))),
+                *coverage,
                 ("shipped items", str(count)),
             ),
         ),
@@ -151,9 +156,8 @@ def weekly_numbers(
         Number(
             key="reverts",
             label="reverts",
-            value=float(len(reverts)),
+            value=float(len(reverts)) if readable else None,
             unit="commits",
-            inputs=tuple((path, subject) for path, subject in reverts[:20])
-            or (("commits whose subject starts with Revert", "none"),),
+            inputs=(*coverage, *(reverts[:20] or ([("commits whose subject starts with Revert", "none")] if readable else []))),
         ),
     ]

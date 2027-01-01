@@ -30,6 +30,8 @@ heartbeat keeps only its newest reading, so it has no days to draw.
 The week (`weekly.weekly_numbers`) and the observed activity under it
 (`reporting.metrics`) read the 168 hours up to the read, its last second out
 (sd:16710), in the database and in Git alike; both name the hours they span.
+Reverts and commits name how many repositories' histories they read and which
+were not; with none read both are unknown, never 0 (sd:16712).
 
 Each part is guarded on its own: one that fails is unknown with its reason,
 and the page reports a partial read. By model sums this month's run cost

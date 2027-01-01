@@ -4464,6 +4464,14 @@ ELS.month.value = ''; ELS.month.listeners.change[0]({ target: ELS.month }); awai
         self.assertIn(f"Observed {out['want']}:", out["line"])
         self.assertIn("week 2026-08-30 12:00 to 2026-09-06 12:00 UTC", out["week"])
 
+    def test_a_week_whose_git_histories_were_not_read_shows_no_zero(self):
+        """sd:16712: the fixture's one repository has no checkout, so reverts are unknown, and the row says why."""
+        week = self.run_page("R.week = ELS['week-body'].html;")["R"]["week"]
+        row = re.search(r'<tr data-ev="num:reverts".*?</tr>', week)[0]
+        self.assertIn('<td class="g g-unknown">', row)
+        self.assertIn('<td class="num">—</td>', row)
+        self.assertIn("repositories read 0 of 1 · not read /repos/system</td>", row)
+
     def test_a_week_number_with_no_rows_is_unknown_not_a_measured_zero(self):
         """Operations Usage's rule (test_controls_actions, retired in pack sd:7524): no cost row is not $0.00."""
         doc = self.doc()
