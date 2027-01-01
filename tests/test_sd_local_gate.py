@@ -1418,6 +1418,35 @@ class BuildFaultHandover(ReceiptFixture):
                 self.assertIn(name, result["receipt_skipped"])
                 self.assertIsNone(sd_gate_receipts.hand_over())
 
+    def refused_after(self, during) -> dict:  # type: ignore[no-untyped-def]
+        """A prepare during whose gate `during` runs and the hub moves to a schema that refuses every session."""
+        from sd_db import remote
+        moved = remote.BuildMismatch("schema", 54, 55)
+        with contextlib.ExitStack() as hub:
+            def move() -> None:
+                self.count()
+                during()
+                hub.enter_context(mock.patch.object(sd_gate_receipts, "_connect", side_effect=moved))
+                hub.enter_context(mock.patch.object(sd_gate_receipts.sd_lib, "repo_declaration",
+                                                    side_effect=sd_gate_receipts.sd_lib.DatabaseUnreadable("refused")))
+            return self.prepare(run=self.passing(move))
+
+    def test_a_schema_change_during_the_gate_hands_its_pass_over(self) -> None:
+        """sd:16630: the binding after the run reads rows, which a hub of another schema refuses, so the pass read
+        as moved and was dropped. The next prepare compares every field with its own binding."""
+        result = self.refused_after(lambda: None)
+        self.assertNotIn("receipt_skipped", result)
+        self.assertIn("schema", result["receipt_error"].lower())
+        self.assertIsNotNone(sd_gate_receipts.hand_over())
+        self.follow()
+        self.assertEqual((self.prepare()["reused"]["handover"], self.runs()), (True, 1))
+
+    def test_a_schema_change_hides_no_input_that_moved(self) -> None:
+        block = f"{BLOCK_START}\nnote: an edit during the run\n{BLOCK_END}\n"
+        result = self.refused_after(lambda: (self.root / "CLAUDE.local.md").write_text(block, encoding="utf-8"))
+        self.assertIn("the binding", result["receipt_skipped"])
+        self.assertIsNone(sd_gate_receipts.hand_over())
+
     def test_a_hand_over_whose_reading_skipped_its_receipt_is_refused(self) -> None:
         self.prepare()
         path = sd_gate_receipts.hand_over()

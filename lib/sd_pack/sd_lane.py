@@ -232,8 +232,8 @@ too, as it refuses a build it moved past, the runner records the stop in
 its lane folder (`record_hub_stop`) and the next run's reclaim reads it:
 eight prepares spent a reclaim as a dead runner's, and a merge failed,
 in one day of hub upgrades. A hub that starts refusing this build while
-`sd-ship` runs ends it at the next probe (`ship_process`, sd:12064), so a
-satellite's gate does not run on for a result the hub will refuse.
+`sd-ship` runs does not end it (`ship_process`, sd:16630): the gate ends, and
+its pass is handed to the retry's prepare in the lane folder (sd:11885).
 The retry's prepare reuses a review that cleared before the fault, as at any
 head the ship receipt records reviewed; a review whose report the fault kept
 from the receipt is incomplete, and spends the one `--retry-review`.
@@ -418,7 +418,6 @@ from sd_lane_land import resume_stopped as resume_stopped
 from sd_lane_land import unsettled as unsettled
 from sd_lane_owners import default_ownership as default_ownership
 from sd_lane_owners import refuse_unowned_manual as refuse_unowned_manual
-from sd_lane_process import build_refused as build_refused
 from sd_lane_process import draw_shots as draw_shots
 from sd_lane_process import merge_step as merge_step
 from sd_lane_process import only_shots as only_shots
