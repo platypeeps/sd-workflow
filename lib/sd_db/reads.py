@@ -2104,17 +2104,11 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
                 row["tokens_in"] += cost["tokens_in"] or 0
                 row["tokens_out"] += cost["tokens_out"] or 0
                 row["usd"] += cost["usd"] or 0.0
-    for (body,) in connection.execute(
-            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
+    for receipt in _ship_receipts(connection):
         # Each pass charges the receipt's own item and the co-delivered items its own record names (sd:13131):
         # the receipt keeps only its newest closing sets, so no set says which passes an item received. A pass
         # recorded before sd:13131 names none and charges the receipt's item alone.
-        owner = receipt.get("item") if isinstance(receipt, dict) else None
+        owner = receipt.get("item")
         if type(owner) is not int:
             continue
         for each in _receipt_passes(receipt):

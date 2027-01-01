@@ -2989,9 +2989,10 @@ class TheDeliveryCost(Fixture):
         finally:
             self.connection.set_trace_callback(None)
         self.assertEqual((doc["costs"]["repos"][0]["usd"], len(doc["phases"]["rows"])), (10.0, 1))
-        # `_ship_receipts`' own statement: `review_costs` and the review streams reduce the receipts apart.
+        # `_ship_receipts`' own statement: once for `phases` and Costs, once for `review_costs` (sd:16717). The review
+        # streams reduce the receipts apart.
         reads_ = [sql for sql in ran if "key >= 'ship:' AND key < 'ship;' GROUP BY key" in sql]
-        self.assertEqual(len(reads_), 1, reads_)
+        self.assertEqual(len(reads_), 2, reads_)
         self.assertEqual(len([sql for sql in ran if "MAX(id)" in sql and "ship" in sql]), 5)
         plan = " ".join(row[3] for row in self.connection.execute("EXPLAIN QUERY PLAN " + reads_[0]))
         self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)

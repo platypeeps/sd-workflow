@@ -935,6 +935,35 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[later]["lane"], found[later]["rounds"]), (1, 1))
         self.assertNotIn(later, reads.review_costs(self.db, [other]))
 
+    def test_the_ship_receipts_are_read_through_their_own_key_range(self):
+        """sd:16717: one reader takes the newest checkpoint of each `ship:` key, skips what does not parse, and never
+        searches the other checkpoints; a filtered read answers as the full one does."""
+        lead, other, bystander = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                                  for title in ("Lead", "Co-delivered", "Bystander"))
+
+        def receipt(key, *usd, **more):
+            record_state(self.db, "checkpoint", key=key, body={"item": lead, "branch": "b", "protocol": 1, "passes": [
+                {"closing": [lead, other], "report": {"outcomes": [{"cost": {"usd": each}}]}} for each in usd], **more})
+
+        receipt("ship:a", 1.0)
+        receipt("ship:a", 1.0, 2.0)  # the same key again: the newest counts, once
+        receipt("ship:b", 4.0)
+        receipt("ship:bad-item", 8.0, item="x")
+        receipt("shipwreck", 16.0, item=bystander)
+        for key, body in (("ship:text", "not json"), ("ship:list", "[1]"), ("ship:null", "null")):
+            record_state(self.db, "checkpoint", key=key, body="x")
+            self.db.execute("UPDATE state SET body = ? WHERE key = ?", (body, key))
+        ran: list[str] = []
+        self.db.set_trace_callback(ran.append)
+        full = reads.review_costs(self.db)
+        self.db.set_trace_callback(None)
+        self.assertEqual({item: (row["lane"], row["usd"]) for item, row in full.items()}, {lead: (3, 7.0), other: (3, 7.0)})
+        for item in (lead, other, bystander):
+            self.assertEqual(reads.review_costs(self.db, [item]), {key: row for key, row in full.items() if key == item})
+        (read,) = [sql for sql in ran if "'checkpoint'" in sql]
+        plan = " ".join(row[3] for row in self.db.execute("EXPLAIN QUERY PLAN " + read))
+        self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)
+
     def test_a_cost_with_no_price_is_counted_and_never_read_as_free(self):
         """sd:16709: 31 measured cost rows held tokens and no USD, and each sum read them as $0."""
         def lane(*costs):
