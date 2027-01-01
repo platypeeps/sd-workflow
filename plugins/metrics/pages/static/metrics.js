@@ -94,7 +94,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       revision: d.controls.revision, control: ctlProvider(r.provider),
       facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Fallback order', order('fallback', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Accepted of raised, 30 days', !d.accuracy || d.accuracy.error ? '— (not read)' : precision(r.provider) || 'no ruled finding'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
       note: scState(r) === 'caution' ? `Asked ${r.fallthrough} times and fell through every time, ${span()}.` : '', cli: 'sd providers configure --file CONFIG.json' }));
-    if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${d.observed.since} → ${d.observed.until}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Finished review attempts', d.observed.finished_review_attempts], ['Recorded deliveries', d.observed.recorded_deliveries], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
+    if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${d.observed.since} → ${d.observed.until}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Lead review passes', d.observed.lead_review_passes], ['Lane review passes', d.observed.lane_review_passes], ['Reviewer builds ended', d.observed.finished_review_attempts], ['Items with delivered code', d.observed.delivered_items], ['Items with a ship date', d.observed.shipped_items], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
     const pc = part('ci');
     if (!pc.error) {
       const lane = 'sd-ship -C CHECKOUT lane list', src = ['Source', 'reads.lane_entries: each lane entry\'s last checkpoint'];
@@ -567,7 +567,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     waste();
     phases();
     const o = DOC?.observed;
-    put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.finished_review_attempts, 'finished review attempt')}, ${plural(o.recorded_deliveries, 'recorded delivery', 'recorded deliveries')}. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
+    put($('observed'), !DOC ? html`` : o.error ? unknownBlock(o.error) : html`<p class="foot-note">Observed ${o.since} → ${o.until}: ${plural(o.recorded_requests, 'request')} recorded, ${plural(o.lead_review_passes, 'lead review pass', 'lead review passes')}, ${plural(o.lane_review_passes, 'lane review pass', 'lane review passes')}, ${plural(o.delivered_items, 'item')} delivered. <button class="linkbtn" type="button" data-ev="observed">Details</button></p>`);
   }
 
   // ---------- Details ----------

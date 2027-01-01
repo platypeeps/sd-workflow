@@ -89,6 +89,17 @@ filed) over raised in the last 30 days, by severity, its lead and lane
 reviews together. An open finding is in neither number. A reviewer with no
 ruled finding shows no figure. The figure changes no order.
 
+The observed line under The week counts the last seven days and today, in UTC
+(sd:16702, `reporting.metrics`). Lead and lane review passes are
+completed reviews from the streams Reviewer accuracy reads; the lane's early
+review of a queued entry is a lane pass. A build run that rules on a review
+records it again, and that record adds no pass. An item is delivered by
+Today's Delivered rule, once however many merges it has; a close by hand
+delivers nothing. Details adds the reviewer builds that ended and the items
+with a ship date (`shipped_at`), which a publication has. Retention drops a
+quiet branch's older lead records after seven days, so the first day can
+read low.
+
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area
 (work, personal, research), the items delivered and the run and bound
