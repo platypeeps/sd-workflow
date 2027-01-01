@@ -409,7 +409,7 @@ class RefusalTests(PluginFixture):
     def test_a_missing_prefix_refuses(self) -> None:
         root = self.tmp / "np"
         root.mkdir()
-        (root / "sd-plugin.json").write_text('{"interface": PACK.INTERFACE}', encoding="utf-8")
+        (root / "sd-plugin.json").write_text('{"interface": 2}', encoding="utf-8")
         self.assert_refused("plugin", "add", str(root), because="declares no `prefix`")
 
     def test_a_malformed_prefix_refuses(self) -> None:
