@@ -3731,7 +3731,9 @@ class Supervise(Case):
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
         self.assertIn("failure table", self.latest()["detail"])
-        self.assertIn("WORKFLOW.md, Review rounds", self.latest()["detail"])
+        self.assertIn("the sd-ship skill's references/lane-rules.md, Review rounds:", self.latest()["detail"])
+        rules = Path(__file__).parents[2] / "skills/sd-ship/references/lane-rules.md"
+        self.assertIn("\n## Review rounds\n", rules.read_text(encoding="utf-8"), "the section the refusal names")
         fix = self.calls("claude")[1]["argv"]
         self.assertIn("docs/work/2026-11-21-example/design.md", fix[fix.index("-p") + 1])
 
