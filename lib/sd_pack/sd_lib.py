@@ -317,10 +317,10 @@ CORE_CONFIG = {
                     "description": "How many code-writing builders, drafts and interactive builders may run at once "
                                    "on this machine, 1 to 16. Unset reads 6 (sd:9891); the load guard still holds "
                                    "builds back below it. It grants nothing."},
-    "builder_sandbox": {"pattern": "on|off",
-                        "description": "on: the shell commands of each unattended builder this machine starts run in "
-                                       "Claude Code's sandbox; the supervisor, its gate, the lane and your own "
-                                       "sessions do not. Unset reads off (sd:15156). It grants nothing."},
+    "builder_sandbox": {"pattern": "on|off", "description": "on: the shell commands of each unattended builder this machine starts run "
+                        "in Claude Code's sandbox; the supervisor, its gate, the lane and your own sessions do not. A change applies to "
+                        "each builder started after it, a build's next fix round too; a running builder keeps what it started with. "
+                        "Unset reads off (sd:15156). It grants nothing."},
     "auto": {"pattern": "(threads|push|rule|enqueue)(,(threads|push|rule|enqueue))*",
              "description": "What this machine does with no word from the operator, comma-separated: threads (a session "
                             "files its open threads when it stops), push (the hub pushes a landing and a builder's end), "
