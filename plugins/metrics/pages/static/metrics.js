@@ -410,17 +410,15 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     } catch (e) { window.shell.toast(`Not saved: ${e.message}`); }
   }
   // Cost per delivered pull request (sd:11192): one headline line; per repo, by phase, closed under it.
-  const COST_PHASES = ['build', 'review', 'fix', 'lane'];
   function costs() {
     const C = DOC?.costs;
     if (!C || C.error) { $('cost-line').textContent = `Cost per pull request not read: ${C ? C.error : 'the Metrics document did not arrive'}`; put($('cost-body'), html``); return; }
     const A = C.all;
     const hand = A?.hand ? ` (${A.hand} hand-built: lane review cost only)` : '';
     const part = A?.unpriced?.prs ? `; ${A.unpriced.prs} of them ${A.unpriced.prs === 1 ? 'holds' : 'hold'} a cost with no price` : '';
-    const phase = (r, p) => costUnknown(r.phases[p], r.unpriced?.[p]);
     $('cost-line').textContent = A ? `${money(A.median)} median per pull request, p90 ${money(A.p90)}, over ${plural(A.prs, 'pull request')} delivered in ${C.days} days${hand}${part}.`
       : `No pull request delivered in ${C.days} days.`;
-    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td>${COST_PHASES.map(p => html`<td class="num hide-sm">${phase(r, p)}</td>`)}<td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
+    put($('cost-body'), html`${C.repos.map(r => html`<tr><td class="what">${r.repo}</td><td class="num">${String(r.prs)}</td><td class="num">${money(r.median)}</td><td class="num">${money(r.p90)}</td>${['build', 'review', 'fix', 'lane'].map(p => html`<td class="num hide-sm">${costUnknown(r.phases[p], r.unpriced?.[p])}</td>`)}<td class="num hide-sm">${fmt(r.tokens_out)}</td></tr>`)}`);
   }
   // Operator attention (sd:11193): one headline line; questions and rulings per day closed under it.
   const hours = h => h == null ? '—' : `${h.toFixed(1)} h`;
