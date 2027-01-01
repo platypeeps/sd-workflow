@@ -1302,7 +1302,7 @@ class Supervise(Case):
         self.settings_file({"builder_sandbox": "off", "secrets_file": "/example/keys.sh"})
         self.assertEqual([call["role"] for call in self.built_and_fixed() if "--settings" in call["argv"]], [])
         self.settings_file({})
-        self.assertEqual(build_run_dispatch.sandbox_argv(self.env), [])
+        self.assertEqual(build_run_dispatch.sandbox_argv(self.env, str(self.repo)), [])
 
     def test_the_sandbox_setting_reaches_the_builders_child_alone(self):
         """sd:15156: the build and its fix run sandboxed, in the one form that cannot fall back to unsandboxed;
@@ -1334,7 +1334,7 @@ class Supervise(Case):
         hub = self.root / ".config" / "sd" / "hub.json"
         hub.parent.mkdir(parents=True)
         hub.write_text(json.dumps({"hub": "hub.example.test", "address": "100.64.0.1"}), encoding="utf-8")
-        argv = build_run_dispatch.sandbox_argv(self.env)
+        argv = build_run_dispatch.sandbox_argv(self.env, str(self.repo))
         box = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
         self.assertEqual(box["network"]["allowedDomains"], ["hub.example.test", "100.64.0.1"])
         self.assertEqual(box["credentials"]["files"], [], "no secrets file is named, so none is guessed")
@@ -1349,7 +1349,25 @@ class Supervise(Case):
         self.assertEqual(self.calls("claude"), [])
         self.settings_file("{not json")
         with self.assertRaisesRegex(build_run_dispatch.SandboxUnread, "is not valid JSON"):
-            build_run_dispatch.sandbox_argv(self.env)
+            build_run_dispatch.sandbox_argv(self.env, str(self.repo))
+
+    def test_an_exempt_repositorys_builders_run_unsandboxed_and_no_others_do(self):
+        """sd:16741: a build and its fix get no sandbox flags where the list names the repository, by a link to it too."""
+        (self.root / "linked").symlink_to(self.repo)
+        self.settings_file({"builder_sandbox": "on", "builder_sandbox_exempt": f"/example/game,{self.root / 'linked'}"})
+        self.assertEqual([call["role"] for call in self.built_and_fixed() if "--settings" in call["argv"]], [])
+        for other in (f"{self.repo}-2", str(self.repo.parent), str(self.repo / "nested")):
+            self.assertIn("--settings", build_run_dispatch.sandbox_argv(self.env, other), other)
+
+    def test_an_exemption_that_does_not_read_starts_no_builder(self):
+        """sd:16741: a list that is no list of paths is unknown, not empty and not this repository."""
+        self.press()
+        for bad in ("example-game", "", "/example/game,", "/example/game\n", ["/example/game"]):
+            self.settings_file({"builder_sandbox": "on", "builder_sandbox_exempt": bad})
+            with self.subTest(bad=bad), self.assertRaisesRegex(build_run_dispatch.SandboxUnread, "sd.builder_sandbox_exempt"):
+                build_run_dispatch.sandbox_argv(self.env, str(self.repo))
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(self.calls("claude"), [])
 
     def test_a_sandbox_that_cannot_start_blocks_the_run_with_its_reason(self):
         """sd:15156: Claude Code exits before its first line, which read as `wrote no stream line` alone."""
