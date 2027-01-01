@@ -127,3 +127,21 @@ class DraftSection(unittest.TestCase):
         for above in ("- item\n\nText.\n", "- - -\n", "* * *\n"):
             with self.subTest(above=above):
                 self.assertIsNone(draft_section(above + "  ```md\n## Draft\nsecret\n  ```\n"))
+
+    def test_a_line_that_opens_no_list_item_gives_a_fence_no_indent(self):
+        """sd:16747 review: a Setext underline read as an empty item, so a fenced heading below it read as the draft."""
+        fenced = "```md\n## Draft\nsecret\n"
+        for above, pad in (("Title\n-", 2), ("Title\n  -", 3), ("Text\n*", 2), ("Text\n+", 2), ("Text\n1.", 3),
+                           ("Text\n2. more", 3), ("-\n", 2), ("1.\n", 3), ("Text\n    more\n-", 2)):
+            example = f"{above}\n{' ' * pad}{fenced}{' ' * pad}```\n"
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(example), "the example is no draft")
+                self.assertEqual(draft_section(example + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        # Each of these does open an item, and the item's open fence ends with it.
+        for above, pad in (("Text\n- item", 2), ("Text\n1. item", 3), ("Title\n\n-", 2), ("# Title\n-", 2),
+                           ("Title\n===\n-", 2), ("Title\n-\n-", 2), ("```\ncode\n```\n-", 2), ("- item\n-", 2),
+                           ("2. item", 3), ("> quote\n-", 2), ("* * *\n-", 2), ("Text\n# Title\n-", 2),
+                           ("Text\n> quote\n-", 2), ("    code\n-", 2)):
+            with self.subTest(above=above):
+                item = f"{above}\n{' ' * pad}```md\n{' ' * pad}example\n"
+                self.assertEqual(draft_section(item + "\n## Draft\n\nThe prose."), "\nThe prose.")
