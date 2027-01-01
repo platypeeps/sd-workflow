@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from . import paths as sdpaths
 from .database import refuse_hub_only, transaction
 from .progress import _fields, _git, completion_record, small_int
+from .publication_render import draft_section
 from .sources.frontmatter import split as split_frontmatter
 from .workflow import StaleItem, WorkflowError, _checked_state, _text
 from .writes import (
@@ -301,11 +302,6 @@ def _reviewed_headline(report: str, artifact: str, headline: str) -> str:
     return headline
 
 
-def _draft(text: str) -> str | None:
-    """The prose after `## Draft`, the part every gate reviews; None without that heading."""
-    return text.split("## Draft", 1)[1] if "## Draft" in text else None
-
-
 def _prose_digest(prose: str) -> str:
     """The draft digest: whitespace-normalized, so only a prose change moves it."""
     return hashlib.sha1(" ".join(prose.split()).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
@@ -315,7 +311,7 @@ def _snapshot(row) -> dict:
     path = _path(row["repo"], row["piece"], row["path"])
     data = path.read_bytes()
     text = data.decode("utf-8")
-    prose = _draft(text) or ""
+    prose = draft_section(text) or ""
     digest = _prose_digest(prose) if prose.strip() else ""
     files = {"index": data}
     for name, filename in REPORTS.items():
@@ -1151,7 +1147,7 @@ def _committed_draft(root: Path, relative: str, digest: str) -> str | None:
         return None
     for commit in commits:
         try:
-            prose = _draft(_git(root, "show", f"{commit}:{relative}"))
+            prose = draft_section(_git(root, "show", f"{commit}:{relative}"))
         except WorkflowError:
             continue
         if prose is not None and _prose_digest(prose) == digest:
@@ -1167,7 +1163,7 @@ def _adversarial_rewrite(row, snapshot: dict, report: str) -> tuple[float | None
     recovered that way, for the reconcile to keep: the stamp moves on every
     reconcile, the record does not.
     """
-    prose = _draft(snapshot["text"]) or ""
+    prose = draft_section(snapshot["text"]) or ""
     recorded = _REVIEWED.search(report)
     if recorded:
         return _unread_share(int(recorded.group(1)), [h for h in recorded.group(2).split(",") if h], prose), ""
@@ -1190,7 +1186,7 @@ def adversarial_brief(connection: sqlite3.Connection, item: int) -> dict:
     """
     row = _piece(connection, item)["item"]
     snapshot = _snapshot(row)
-    prose = _draft(snapshot["text"])
+    prose = draft_section(snapshot["text"])
     if prose is None:
         raise WorkflowError(f"{row['piece']} has no '## Draft' section; nothing to review")
     words = len(prose.split())
