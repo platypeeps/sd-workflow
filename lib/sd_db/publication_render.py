@@ -141,27 +141,34 @@ def _fence_closer(line: str):
     return None
 
 
-#: The list markers a line opens with, nested ones too: `- `, `1. `, `- - `. Five spaces after one start code.
-_MARKERS = re.compile(r"(?: {0,3}(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?! ))+")
+#: One list marker and the spaces before its text: `- `, `1. `. Five spaces start code, and `- - -` is a rule.
+_MARKER = re.compile(r"(?! {0,3}([-*])(?: *\1){2,} *$) {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?: {1,4}(?! )| )")
 
 
 def _lines(text: str):
     """Each line of `text`, and whether it stands outside fenced code.
 
-    A fence may open on a list marker (`- ```md`): it closes at the item's indent, or where the item ends.
+    A fence in a list item, on its marker (`- ```md`) or below it, closes at the item's indent or where the item ends.
+    shortcut: a line left of an item's text ends it, lazy paragraph lines too; parse paragraphs if a piece needs them.
     """
-    closing, inset = None, 0
+    closing, insets = None, [0]
     for line in text.split("\n"):
-        flat = line.expandtabs(4)
-        if closing is not None and (not flat.strip() or flat.startswith(" " * inset)):
-            yield line, False
-            if closing.fullmatch(flat[inset:]):
-                closing = None
-        else:
-            marker = _MARKERS.match(flat)
-            inset = marker.end() if marker else 0
-            closing = _fence_closer(flat[inset:])
+        flat = line.expandtabs(4).rstrip() + " "  # the space gives an empty item (`-`) its text column
+        if flat.isspace():
             yield line, closing is None
+            continue
+        indent = len(flat) - len(flat.lstrip())
+        if closing is not None and indent >= insets[-1]:
+            yield line, False
+            if closing.fullmatch(flat[insets[-1]:]):
+                closing = None
+            continue
+        while indent < insets[-1]:
+            insets.pop()
+        while marker := _MARKER.match(flat[insets[-1]:]):
+            insets.append(insets[-1] + marker.end())
+        closing = _fence_closer(flat[insets[-1]:])
+        yield line, closing is None
 
 
 def draft_section(document: str) -> str | None:

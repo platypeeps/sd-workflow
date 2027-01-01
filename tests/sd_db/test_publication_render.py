@@ -112,3 +112,18 @@ class DraftSection(unittest.TestCase):
                 self.assertIsNone(draft_section(example), "the example is no draft")
         # A line left of the item's text ends the item, and its open fence with it.
         self.assertEqual(draft_section("- ```md\n  example\n\n## Draft\n\nThe prose."), "\nThe prose.")
+
+    def test_a_fence_on_a_list_continuation_ends_with_its_item(self):
+        """sd:16747 review: the fence kept no indent, so one left open hid the real heading below the list."""
+        for item, indent in (("- item", 2), ("1. item", 3), ("10) item", 4), ("- a\n  - b", 4), ("- a\n  - b", 2),
+                             ("- - a", 2), ("- a\n  - b\n    - c", 6), ("-", 2), ("-      code", 2), ("- item\n", 2)):
+            pad = " " * indent
+            for end in ("", f"{pad}```\n"):
+                example = f"{item}\n{pad}```md\n{pad}## Draft\n\n{pad}secret\n{end}"
+                with self.subTest(item=item, indent=indent, closed=bool(end)):
+                    self.assertEqual(draft_section(example + "\n## Draft\n\nThe prose."), "\nThe prose.")
+                    self.assertIsNone(draft_section(example), "the example is no draft")
+        # Below the list, or a rule of spaced dashes, an indented fence is the document's own, not an item's.
+        for above in ("- item\n\nText.\n", "- - -\n", "* * *\n"):
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(above + "  ```md\n## Draft\nsecret\n  ```\n"))
