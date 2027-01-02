@@ -119,6 +119,7 @@ from .build_run_dispatch import (
     _environ,
     _lead_item,
     _ship_body,
+    builder_caches,
     builder_environment,
     log_dir,
     resume_state,
@@ -692,8 +693,12 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         # The tidy round names only what this child left (review of sd:15443), so it needs a clean start. A
         # replayed child already ran, so its start is unknown, and no tidy round runs.
         self.was_clean = not self.will_replay("claude", role) and self.clean()
-        self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
-                   env=env)
+        try:
+            self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset,
+                       role=role, env=env)
+        finally:
+            # What stays, here or after a killed supervisor, the system's own cleaning of the temp folder removes.
+            shutil.rmtree(builder_caches(self.env), ignore_errors=True)
         with open(self.log, "rb") as handle:
             handle.seek(offset)
             lines = handle.read().decode("utf-8", "replace").splitlines()

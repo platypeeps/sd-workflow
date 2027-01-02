@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Collection
@@ -669,6 +670,12 @@ class SandboxUnread(Exception):
     """A setting the builder's sandbox needs did not read: unknown, never off."""
 
 
+def builder_caches(env: dict) -> Path:
+    """The folder of a sandboxed builder's pip and uv caches (sd:16880): the run's own, as one that could write the
+    real caches could change what a session outside the sandbox installs. By its real path, as the sandbox judges it."""
+    return Path(os.path.realpath(env.get("TMPDIR") or tempfile.gettempdir())) / f"sd-build-{env['SD_BUILD_RUN']}"
+
+
 def sandbox_argv(env: dict, repo: str) -> list[str]:
     """The `claude` flags that sandbox a builder's shell commands while `sd.builder_sandbox` is on, else none (sd:15156).
     None for a `repo` that `sd.builder_sandbox_exempt` names (sd:16741): a key of `config.json`, as a sandboxed command
@@ -678,6 +685,10 @@ def sandbox_argv(env: dict, repo: str) -> list[str]:
     database (`sd task note`), the gate's slot locks, without which its test runs ignore the machine's cap, and the
     RAM disk tests use. A satellite reaches its hub. The `standard` preset hides the SSH and AWS keys. Tests start
     servers on 127.0.0.1; Claude Code's one switch for that opens every local port, on macOS alone (sd:16661).
+
+    pip and uv ask macOS to check a certificate, which the sandbox refuses (`OSStatus -26276`): each checks against
+    its own bundled roots instead. Their `env` is here, not in the child's environment, which loses to `env` in
+    `~/.claude/settings.json` (sd:16880).
     """
     lib = _pack_module("sd_lib")
     try:
@@ -687,10 +698,13 @@ def sandbox_argv(env: dict, repo: str) -> list[str]:
             return []
         secrets, ram = lib.core_setting("secrets_file", env), lib.core_setting("tmp_disk", env)
         named = hub.read(env.get("HOME"))
-    except (lib.ConfigError, SdDbError) as error:
+        caches = builder_caches(env)
+        caches.mkdir(mode=0o700, exist_ok=True)  # on Linux the sandbox opens only a path that exists
+    except (lib.ConfigError, SdDbError, OSError) as error:
         raise SandboxUnread(f"the builder sandbox setting: {error}") from error
     store = str(local_path(env.get("HOME")))
-    writes = [store, f"{store}-wal", f"{store}-shm", str(_gate_slots().directory(env)), *([ram] if ram else [])]
+    writes = [store, f"{store}-wal", f"{store}-shm", str(_gate_slots().directory(env)), str(caches),
+              *([ram] if ram else [])]
     # A link's target: the sandbox judges a file by its real path.
     hidden = [{"path": os.path.realpath(os.path.expanduser(secrets)), "mode": "deny"}] if secrets else []
     box = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
@@ -698,7 +712,9 @@ def sandbox_argv(env: dict, repo: str) -> list[str]:
            "credentials": {"preset": "standard", "files": hidden},
            "network": {"allowedDomains": [host for host in (named.host, named.address) if host] if named else [],
                        "allowLocalBinding": True}}
-    return ["--settings", json.dumps({"sandbox": box}), "--append-system-prompt", SANDBOX_BRIEF]
+    installs = {"PIP_USE_DEPRECATED": "legacy-certs", "UV_SYSTEM_CERTS": "false",
+                "PIP_CACHE_DIR": str(caches / "pip"), "UV_CACHE_DIR": str(caches / "uv")}
+    return ["--settings", json.dumps({"sandbox": box, "env": installs}), "--append-system-prompt", SANDBOX_BRIEF]
 
 
 def sandbox_down(errors: Path) -> str:

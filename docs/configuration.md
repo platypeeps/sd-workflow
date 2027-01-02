@@ -87,6 +87,7 @@ An unattended builder is an AI agent that writes code while you are away. `sd.bu
 
 - A command can write in the project, its shared `.git` folder and the temporary folders. It can also write sd's own records: the workflow database, the gate slots and the `sd.tmp_disk` RAM disk.
 - Blocked: every other write, your SSH and AWS keys, and `gh`, whose sign-in file it cannot read. A bare `mktemp` on macOS fails too; one that uses `$TMPDIR` works. A network host is blocked until the builder names it for a command and the permission check allows it.
+- pip and uv work there with a cache of the build's own, which goes when the builder ends; your own caches stay closed to it. Both check certificates against the public roots they ship with, as the sandbox blocks the macOS check, so a package index behind a private certificate authority fails.
 - On macOS a command can open network ports and connect to any port on this machine, because tests start servers on `127.0.0.1`. So it can also reach your other local services, such as the dashboard or a local model. Claude Code has no narrower setting.
 - On macOS another machine on your network can also reach a server that a command starts on all addresses (`0.0.0.0`): the sandbox does not block incoming connections, though a firewall can. A server on `127.0.0.1` answers this machine only.
 - Your other files stay readable. Name the shell file that exports your keys, such as `sd config set sd.secrets_file ~/.config/example/keys.sh`, and its commands cannot read that one either.
