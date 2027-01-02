@@ -23,6 +23,7 @@ from .activity_reads import NO_DIFF
 from .build_run_base import (
     CAP_ASKED,
     EVIDENCE_MAX,
+    FILED,
     GATE_NOT_STARTED,
     HELD_NOTES,
     ITEM_ROUNDS,
@@ -833,8 +834,9 @@ class ReviewSteps:
             # The review after a schema merge may repeat what the one it set aside filed: one item (sd:15203).
             again = self.db.execute("SELECT item FROM note WHERE kind = 'comment' AND body = ?", (said,)).fetchone(
                 ) if any(mark.startswith(SET_ASIDE) for mark in self.marks) else None
-            filed = again["item"] if again else follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
-            if not again:
+            filed = again["item"] if again else self.filed_as(row)
+            if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND body = ?",
+                                   (filed, said)).fetchone():  # else a replay wrote it
                 add_note(self.db, filed, "comment", said)
             if repository and rebut:  # no GitHub origin: `sd-review` reads no rebuttal there either
                 # Every instance too: the lane drops the rebuttal once any file the finding names changes.
@@ -848,6 +850,32 @@ class ReviewSteps:
                         "findings": [{"raw_finding": raw, "response_disposition": "rebutted",
                                       **({"ruled": True} if past_cap else {}),
                                       "reason": f"filed as follow-up sd:{filed}: {why}"}]}})
+
+    def filed_as(self, row: dict, cited: int | None = None) -> int:
+        """The item blocker `row` is filed as, in the caller's transaction: `cited`, else the open one a run of
+        this build filed the same finding as, else a new one (sd:16832). An item the build delivers is none: the
+        blocker would close with it."""
+        key = f"{FILED}{self.row['build']}:"
+        if cited is None:
+            for item, body in self.db.execute(
+                    "SELECT item.id, state.body FROM state JOIN item ON item.id = CAST(substr(state.key, ?) AS INTEGER) "
+                    "WHERE state.kind = 'checkpoint' AND substr(state.key, 1, ?) = ? AND item.status != 'done' "
+                    "ORDER BY state.id DESC", (len(key) + 1, len(key), key)).fetchall():
+                if item not in {self.lead, *self.others} and self.same_finding(row, json.loads(body)):
+                    return item
+        filed = cited or follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
+        record_state(self.db, "checkpoint", key=f"{key}{filed}", body=row)
+        return filed
+
+    def same_finding(self, row: dict, filed: dict) -> bool:
+        """Whether blocker `row` is the one recorded as `filed`: the same record (`place`), or, for one a verify pass
+        carried (`prior_blocker`), the same but for the readers' evidence after the stored one, which `sd-review`
+        cuts to fit (`shared`): its first line still starts the recorded evidence."""
+        if self.place(row) == self.place(filed):
+            return True
+        first = str(row.get("evidence") or "").strip().split("\n")[0]
+        return bool(row.get("prior_blocker") and first) and str(filed.get("evidence") or "").strip().startswith(first) \
+            and self.place(dict(row, evidence=None)) == self.place(dict(filed, evidence=None))
 
     def github(self) -> str:
         """The repository's GitHub `owner/name`, lowercased, as a rebuttal binds it; "" with no GitHub origin."""
@@ -1171,14 +1199,14 @@ class ReviewSteps:
                                (self.lead, len(mark), mark)).fetchone():
                 return
             # A reason that starts `filed as sd:N` is that filing: a second is a duplicate (sd:14780).
-            filed = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
+            cited = cited_item(self.db, reason, {self.lead, *self.others}) if follow_up else None
+            filed = self.filed_as(row, cited) if follow_up else None
             reason = reason[:REASON_MAX]  # after the cite: a cut can end inside it, as another item (sd:14822)
-            if filed:
-                add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round ruled this review "
+            if cited:
+                add_note(self.db, cited, "comment", f"Build run {self.ident}'s ruling round ruled this review "
                                                     f"blocker filed here ({reason}{lapsed}): "
                                                     f"{self.summary([row], None)}")
-            elif follow_up:
-                filed = follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
+            elif filed:
                 add_note(self.db, filed, "comment", f"Build run {self.ident}'s ruling round filed this review "
                                                     f"blocker, not caused by its change ({reason}{lapsed}): "
                                                     f"{self.summary([row], None)}")
