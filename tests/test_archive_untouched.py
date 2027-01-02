@@ -228,8 +228,7 @@ class TheArchiveBoundary(unittest.TestCase):
 #: cache, never a work item. The tenth, for sd:3032, removes a dead gate's
 #: folder in the temp dir, the check's `TMPDIR` with it: temp files, never a work item.
 #: The eleventh, for sd:3032 too, removes an sd folder there whose named pid is dead.
-#: The twelfth, for sd:3560, removes `sd skill intake`'s own staging folder
-#: beside a skill root once an install ends: staged skill copies, never a work item.
+#: The twelfth, `sd skill intake`'s, left with the skills plugin (sd:16812).
 #: The thirteenth, for sd:11506, finishes a `git worktree remove` that dropped the tree's entry and stopped
 #: partway (a read-only folder): git removes only a clean worktree, so the rest is checkout files, never a work item.
 FROZEN_DELETION_SITES = frozenset({
@@ -239,7 +238,6 @@ FROZEN_DELETION_SITES = frozenset({
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(folder, ignore_errors=True)"),
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)"),
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(entry.path, ignore_errors=True)"),
-    ("lib/sd_pack/sd_skill_intake.py", "shutil.rmtree(top)  # the intake's own staging folder, never a work item (sd:3560)"),
     ("lib/sd_pack/sd_lib.py", "shutil.rmtree(tree, onexc=unlock)"),
 })
 

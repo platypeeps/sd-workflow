@@ -65,9 +65,9 @@ def queue_state(connection, build: int) -> dict:
 #: the Today and Backlog run selection refuse it too: `create_item` accepts a
 #: repository and a branch for any kind, and since sd:809 a task reclassified
 #: to `followup` keeps both. `delivery_candidates` delivers these less a
-#: skill review, a `task` since sd:7004 (`skills_catalog.is_review`).
+#: skill review, a `task` since sd:7004.
 RUNNABLE_KINDS = ("task", "report")
-#: The source of a watched repository's digest item, as `sd_skill_intake.watch_item` files it.
+#: The source of a watched repository's digest item, as the skills plugin's `sd_skill_intake.watch_item` files it.
 WATCH_SOURCE = "skill-intake-watch"
 #: A teammate run's build status (pack sd:7221): a lead's in-session builder holds the item.
 IN_SESSION = "in_session"
@@ -817,7 +817,7 @@ def delivery_candidates(connection) -> list[dict]:
     The kinds are `RUNNABLE_KINDS`, the ones the dashboard's run panel offers,
     so the two gates agree instead of drifting apart as kinds are added. A
     skill review is left out: the panel offers it and delivery does not, and
-    since sd:7004 it is a `task` whose fields say so (`skills_catalog.is_review`).
+    since sd:7004 it is a `task` whose fields say so.
     """
     kinds = ", ".join(f"'{kind}'" for kind in RUNNABLE_KINDS)
     return [dict(row) for row in connection.execute("SELECT item.id, item.repo, item.branch, repo.remote "

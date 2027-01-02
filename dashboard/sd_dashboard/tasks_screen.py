@@ -666,9 +666,14 @@ PROPOSAL_KEYS = frozenset({"path", "line_start", "line_end", "body"})
 def _proposals(state) -> list[dict]:
     """A skill review's open proposal notes, which Details' Apply proposals sends (sd:13654: the item page's form went);
     [] for any other item. A note whose body is not a proposal's object is left out, as the form left it out."""
-    from sd_db import skills_catalog
-
-    if not skills_catalog.is_review(state["item"]):
+    item = state["item"]
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError):
+        return []
+    review = fields.get("skill_review") if isinstance(fields, dict) else None
+    # A skill review, as `runner.delivery_candidates` tests it in SQL (sd:7004).
+    if not (item["kind"] == "task" and item["source"] == "skill-request" and isinstance(review, dict) and review.get("action") == "review"):
         return []
     out = []
     for note in state["notes"]:

@@ -32,7 +32,7 @@ Three more commands work on a change:
 
 **The skills.** The installer renders the `sd-*` skills into the AI tools installed on the machine.
 You type a skill, such as `/sd-next` or `/sd-review`, or you say its phrase, such as "what next".
-`sd skill list` names the installed ones.
+With the skills plugin, `sd skill list` names the installed ones.
 
 **The dashboard.** A local web page on `http://127.0.0.1:8767`.
 It lists what needs you today, your tasks, pull requests, documents, reports and the state of the machine.

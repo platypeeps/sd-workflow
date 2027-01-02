@@ -388,6 +388,8 @@ class TheSetup(unittest.TestCase):
             with self.subTest(command=span):
                 shown = subprocess.run([sys.executable, str(bin_ / words[0]), *verbs, "--help"], capture_output=True,
                                        text=True, timeout=60, check=False)
+                if re.search(r"ships with the (?:skills|hoa) plugin, which is not registered here", shown.stderr):
+                    continue  # the plugin's own tests hold its verbs and flags (sd:16812)
                 self.assertEqual(shown.returncode, 0, shown.stderr[-300:])
                 self.assertEqual([flag for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", span)
                                   if flag not in shown.stdout], [])
@@ -709,16 +711,16 @@ class TheCoverage(ScreenCase):
     #: the plugin may not serve on this machine is refused.
     #: A built-in plugin's page says its own address, so a new one changes no line here (sd:16538).
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home",
-              "Research": "/research", "GitHub": "/github",
+              "Research": "/research", "GitHub": "/github", "Skills": "/skills",
               **{section: route for page in sorted(help_screen.ROOT.glob("plugins/*/pages/*.py"))
                  for section, route in re.findall(r'\bsection="([^"]+)",(?:(?!section=)[\s\S])*?\broutes=\((?:"([^"]+)")?', page.read_text(encoding="utf-8"))
                  if route}}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
-        """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Tickets (sd:16363) and Skills (sd:16356) too."""
+        """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Skills (sd:16812) and Tickets (sd:16363) too."""
         body = help_screen.text()
         named = dict(re.findall(r"^- \[([^\]]+)\]\((/[^)\s]*)\)", body, re.M))
-        self.assertIn("- Skills, at `/skills`, built in", body)
+        self.assertIn("- Skills, at `/skills` from the skills plugin", body)
         self.assertIn("- Tickets, at `/issues`, built in", body)
         for gone in ("Issues", "Intake", "GitHub", "Contributions", "Tickets", "Skills"):
             self.assertNotIn(gone, named)
