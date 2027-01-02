@@ -1297,6 +1297,18 @@ class Supervise(Case):
         self.assertEqual(len(self.calls("claude")), 2, "a build and a fix")
         return self.calls()
 
+    def test_a_builder_and_its_fix_start_with_no_connected_service(self):
+        """sd:16871: a builder loaded the operator's Slack, mail and Jira servers, which the shell sandbox does not cover."""
+        self.built_and_fixed()
+        built, fix = [call["argv"] for call in self.calls("claude")]
+        self.assertNotIn("--resume", built)
+        self.assertIn("--resume", fix)
+        for argv in (built, fix):
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {}})
+            self.assertTrue(argv[argv.index("--mcp-config") + 2].startswith("--"), "the flag takes each value up to the next flag")
+        self.assertIn("no connected services", built[built.index("-p") + 1])
+
     def test_a_builder_gets_no_sandbox_settings_while_the_setting_is_off(self):
         """sd:15156: unset and `off` start the builder as before."""
         self.settings_file({"builder_sandbox": "off", "secrets_file": "/example/keys.sh"})
