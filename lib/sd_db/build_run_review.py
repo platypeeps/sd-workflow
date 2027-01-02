@@ -112,6 +112,12 @@ def follow_up_item(db: sqlite3.Connection, repo: str, branch: str, row: dict) ->
     return create_item(db, kind="task", title=title[:200], repo=repo)
 
 
+def open_blockers(report: dict) -> list[dict]:
+    """A review report's blocking findings in order: `sd-review` carries the first as `B1`."""
+    rows = report.get("findings") if isinstance(report.get("findings"), list) else []
+    return [row for row in rows if isinstance(row, dict) and row.get("disposition") == "blocking"]
+
+
 class ReviewSteps:
     """`Supervisor`'s review steps: the review child and its answer, the prior report it verifies, deferred and ruled blockers, and the checks the review did not run."""
 
@@ -372,18 +378,34 @@ class ReviewSteps:
     def carried_from(self, row: dict) -> dict | None:
         """The blocker of the verified report that `sd-review` carried as `row`, by its id there (`prior_blocker`,
         `B1` the first); None for a fresh finding or an id that names none. A carried row's evidence is no match
-        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The last report and
-        its prior are the run's, or the ones of the run it resumed (`review_files`): a ruling round rules the
-        blockers of that report. A Retry past the cap resumes no run, so its row holds the blocker, as
-        `blocked_round` kept it (sd:16865)."""
+        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The reports are the run's,
+        or those of the run it resumed (`review_files`); a Retry past the cap resumes none, so its row holds the blocker
+        `blocked_round` kept (sd:16865). Its `original` is the identity that report keeps for it (sd:16867)."""
         if isinstance(was := row.get(CARRIED_ROW), dict):
             return was
         named = re.fullmatch(r"B([1-9][0-9]{0,5})", str(row.get("prior_blocker")))
-        prior = self.verified_prior(*self.review_files()) if named else None
-        if named is None or prior is None or not isinstance(prior.get("findings"), list):
+        prior = (self.verified_prior(*self.review_files()) if named else None) or {}
+        blockers, kept, at = open_blockers(prior), prior.get("originals"), int(named[1]) - 1 if named else 0
+        if at >= len(blockers):
             return None
-        blockers = [old for old in prior["findings"] if isinstance(old, dict) and old.get("disposition") == "blocking"]
-        return blockers[int(named[1]) - 1] if int(named[1]) <= len(blockers) else None
+        return dict(blockers[at], original=kept[at]) if isinstance(kept, list) and len(kept) == len(blockers) else blockers[at]
+
+    def finding_id(self, row: dict) -> str:
+        """What makes blocker `row` the finding it is, whatever id a later report carries it by: the `original` kept
+        with it, else its own record (`place`). A row carried before originals were kept adds the id it was
+        carried by, as two blockers a carry cut alike are one record but for it (sd:16832, sd:16867)."""
+        kept = row.get("original")
+        return kept if isinstance(kept, str) else hashlib.sha256(
+            json.dumps([self.place(row), row.get("prior_blocker")], default=str).encode()).hexdigest()
+
+    def originals(self, blockers: list[dict], last: Path, mine: Path) -> list[str]:
+        """The `finding_id` each of the `last` report's open `blockers` had when a review first found it, for the
+        report kept of them (sd:16867). `sd-review` names a carried one by its place in the report it verified, which
+        `mine` is until this step writes over it; a step run again finds these very blockers there, and their ids."""
+        kept = self.kept_prior(mine) or {}
+        if kept.get("originals") and open_blockers(kept) == blockers and self.verified_prior(last, mine) is None:
+            return kept["originals"]
+        return [self.finding_id(self.carried_from(row) or row) for row in blockers]
 
     def kept_prior(self, kept: Path | None = None) -> dict | None:
         """The prior report `prior_review` kept for this round's verification; None when it does not read."""
@@ -435,8 +457,7 @@ class ReviewSteps:
                     return None
                 # Each read at this head, with no pass number: `sd-review` walks a row's path from its own
                 # `prior_review.head`, and reads a pass number against the older report's history.
-                carried = [dict(row, prior_review={"head": head}) for row in answer["findings"]
-                           if isinstance(row, dict) and row.get("disposition") == "blocking"]
+                carried = [dict(row, prior_review={"head": head}) for row in open_blockers(answer)]
                 verified = answer.get("verification_report_digest")
                 continue
             # `sd-review` verifies only these statuses: a `skipped` round has no prior to verify (sd:2721).
@@ -464,8 +485,7 @@ class ReviewSteps:
                 # carried what it left open, so its blockers are the open ones, a cleared one among neither.
                 # No row is matched across the two reports. Its digest names the report it verified; a kept
                 # report that already holds exactly its blockers is a re-run of this step.
-                held = [row for row in answer["findings"]
-                        if isinstance(row, dict) and row.get("disposition") == "blocking"]
+                held = open_blockers(answer)
                 if held != carried and verified != hashlib.sha256(
                         json.dumps(answer, sort_keys=True).encode()).hexdigest():
                     return None  # it verified another prior, or none: review the branch in full
@@ -477,14 +497,17 @@ class ReviewSteps:
                 if isinstance(row, dict) and isinstance(row.get("path"), str) and os.path.isabs(row["path"]):
                     row["path"] = self.locations({"path": row["path"]})[0][0]
             # Each instance's file too: `sd-review` attaches and checks every one (sd:9769).
-            if not all(self.verifiable(path, head) for row in answer["findings"]
-                       if isinstance(row, dict) and row.get("disposition") == "blocking"
+            if not all(self.verifiable(path, head) for row in open_blockers(answer)
                        for path in (row["path"], *instance_files(row.get("instances")))):
                 return None  # `sd-review` would refuse it as --verify-report: review the branch in full
+            if path == last or carried is not None:  # else the kept report, which holds its own
+                answer["originals"] = self.originals(open_blockers(answer), last, mine)
             encoded = json.dumps(answer)
             if len(encoded.encode("utf-8")) > PRIOR_REPORT_BYTES:
                 return None  # `sd-review` refuses it before writing any JSON: review the branch in full
-            kept.write_text(encoded, encoding="utf-8")
+            part = kept.with_name(f".{kept.name}.part")  # whole or not at all: no other file holds the originals
+            part.write_text(encoded, encoding="utf-8")
+            os.replace(part, kept)
             return answer
         return None
 
@@ -874,14 +897,8 @@ class ReviewSteps:
     def filed_as(self, row: dict, cited: int | None = None) -> int:
         """The item blocker `row` is filed as, in the caller's transaction: `cited`, else the open one a run of
         this build filed the same finding as, else a new one (sd:16832). An item the build delivers is none: the
-        blocker would close with it.
-
-        A finding is its whole record (`place`) and the id it was carried by. A carried row is matched as the
-        blocker it was (`carried_from`), never as itself: a carry cuts its evidence, so two blockers that differ
-        past the cut are one record but for that id. Both are recorded with the item, the blocker it was for a
-        replay and the row for the next round, whose verified report holds it."""
-        def record(found: dict) -> str:
-            return json.dumps([self.place(found), found.get("prior_blocker")], default=str)
+        blocker would close with it. The same finding is the same `finding_id`: a carried row is the blocker a review
+        first found, however many rounds carried it, and a full review's repeat of that one is it too (sd:16867)."""
         key = f"{FILED}{self.row['build']}:"
         known: list[tuple[int, str]] = []
         for item, body in self.db.execute(
@@ -893,13 +910,12 @@ class ReviewSteps:
             except (TypeError, ValueError, RecursionError):
                 continue  # no record of a finding: its repeat files an item of its own
             if isinstance(old, dict) and item not in {self.lead, *self.others}:
-                known.append((item, record(old)))
-        was = self.carried_from(row) or row
-        filed = cited or next((item for item, found in known if found == record(was)), None) or follow_up_item(
+                known.append((item, self.finding_id(old)))
+        found = self.finding_id(self.carried_from(row) or row)
+        filed = cited or next((item for item, one in known if one == found), None) or follow_up_item(
             self.db, self.row["repo"], self.row["branch"], row)
-        for new in {record(each): each for each in (was, row)}.values():
-            if (filed, record(new)) not in known:
-                record_state(self.db, "checkpoint", key=f"{key}{filed}", body=new)
+        if (filed, found) not in known:
+            record_state(self.db, "checkpoint", key=f"{key}{filed}", body=dict(row, original=found))
         return filed
 
     def github(self) -> str:
@@ -1435,9 +1451,8 @@ class ReviewSteps:
             return {"status": status, "blockers": [], "held": held, "complete": complete,
                     "covers": bool(answer.get("covers_from"))}
         if status == "blocking":
-            return {"status": status, "blockers": [row for row in findings
-                                                   if isinstance(row, dict) and row.get("disposition") == "blocking"],
-                    "complete": complete, "covers": bool(answer.get("covers_from"))}
+            return {"status": status, "blockers": open_blockers(answer), "complete": complete,
+                    "covers": bool(answer.get("covers_from"))}
         if status == "gate_failed":  # the review cleared and the repository's gate failed: the builder fixes it
             checks = (answer.get("check") or {}).get("checks") or []
             return {"status": status, "blockers": [

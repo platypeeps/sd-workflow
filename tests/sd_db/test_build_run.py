@@ -429,14 +429,14 @@ FAKE = textwrap.dedent('''
         # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
         recorded = mode == "blocking2_recorded" or older
         mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
-        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2", "carried3", "carried23", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
+        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried1", "carried2", "carried3", "carried23", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
             # repeat2: the second alone, its original evidence cited, so a rebuttal holds it back nowhere;
             # moved2: the same file and words at another line, another defect
             # twin2: a third, the second's words and place with other evidence (night triage, sd:10286)
             # fresh2: the second's words and place with other evidence alone; twincut: twin2 whose two evidences
-            # differ in their last character, which a carry cuts; carried2, carried3, carried23: the blockers of
+            # differ in their last character, which a carry cuts; carried1, carried2, carried3, carried23: the blockers of
             # the verified report a verify pass carries, by number, the reader's `open` evidence after each
             # stored one, cut to fit (sd:16832)
             changed = {"moved2": {"line": 5}, "fresh2": {"evidence": "other evidence"}}.get(mode, {})
@@ -7068,7 +7068,9 @@ class Supervise(Case):
         review = [call["argv"] for call in self.calls("sd-review")][-1]
         self.assertIn("--verify-report", review, "the resumed fix's review verified no prior report")
         self.assertEqual(review[review.index("--base") + 1], blocking["subject"]["head"])
-        self.assertEqual(json.loads(resumed.out("prior").read_text(encoding="utf-8")), blocking)
+        kept = json.loads(resumed.out("prior").read_text(encoding="utf-8"))
+        self.assertEqual(len(kept.pop("originals")), 1, "the blocker's identity (sd:16867)")
+        self.assertEqual(kept, blocking)
 
     def resumed_with_broken_report(self, broken: str):
         """A usage-limited blocking round resumed as a new run whose own review report cannot be read."""
@@ -9196,26 +9198,97 @@ class ItemCap(Case):
             rows = self.filed_then_capped("carried3", "twincut", [{**third, "ruling": "fix"}])
             self.assertEqual([len(notes) for _item, notes in rows], [1, 1])
 
-    def test_twins_a_carry_cut_alike_keep_their_items_round_after_round(self):
-        """Review of sd:16832: once carried, two such twins are one record but for their id, and the next round
-        carries that record again: each still goes on its own item, on a replay too."""
+    def test_a_blocker_carried_twice_then_filed_stays_one_item_when_a_full_review_repeats_it(self):
+        """sd:16867: two rounds carried the blocker before the ruling round filed it. The full review past the cap
+        returns the finding as the first round did, with no id: its repeat goes on that item."""
+        (self.plans / "trigger.txt").write_text("caller")
+        self.runs_before()
+        (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "file", "reason": "a rare path"}]))
+        self.plan(claude=["pass", "fix1", "fix2", "rule_here"], sd_review=["blocking2", "carried2", "carried1", "repeat2"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 4)
+        notes = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'", (item,)).fetchone()[0]
+                 for (item,) in self.db.execute("SELECT id FROM item WHERE title LIKE 'Review follow-up from build %'").fetchall()]
+        self.assertEqual(notes, [2], "one item, with the ruling's note and the repeat's")
+
+    def carrying(self):
+        """A supervisor; `report(rows, head, verified)`, which writes the last review's report of `rows` at `head`; and
+        `keep(head)`, the step that keeps it as the prior of the review at `head`. Git answers for a tracked file."""
         self.runs_before(2, 1)
         supervisor = self.supervisor()
         supervisor.out("prior").parent.mkdir(parents=True, exist_ok=True)
-        rows = [{"path": "work.txt", "line": 2, "summary": "a blocker", "family": "correctness", "instances": [],
-                 "disposition": "blocking", "evidence": "x" * 990 + end} for end in "AB"]
+
+        def report(rows, head, verified=None):
+            supervisor.out("review").write_text(json.dumps({
+                "scope": "branch", "status": "blocking", "requested_reviews": 1, "completed_reviews": 1,
+                "covers_from": "c" * 40, "subject": {"head": head}, "findings": rows,
+                "verification_report_digest": verified and hashlib.sha256(
+                    json.dumps(verified, sort_keys=True).encode()).hexdigest()}))
+
+        def keep(head):
+            with mock.patch.object(supervisor, "fresh", return_value={"review_round": 2}), \
+                    patch_family(build_run, "_read", return_value="100644 blob 0123\twork.txt\0"):
+                return supervisor.prior_review(head)
+        return supervisor, report, keep
+
+    TWIN = {"path": "work.txt", "line": 2, "summary": "a blocker", "family": "correctness", "instances": [],
+            "disposition": "blocking"}
+
+    def test_twins_a_carry_cut_alike_keep_their_items_when_a_new_finding_shifts_their_ids(self):
+        """sd:16867: two blockers alike but for the end of their evidence are one record once a carry cut them, and
+        a finding new in one round shifts the id the next one carries each by. Each stays on its own item, on a
+        replay of any step, and when a round with no commit keeps the older report."""
+        supervisor, report, keep = self.carrying()
+        rows = [dict(self.TWIN, evidence="x" * 990 + end) for end in "AB"]
         items = [supervisor.filed_as(row) for row in rows]
         self.assertEqual(len(set(items)), 2)
-        for round_ in (1, 2):
-            prior = {"subject": {"head": "a" * 40}, "findings": rows}
-            supervisor.out("prior").write_text(json.dumps(prior))
-            supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
-                json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
-            rows = [dict(row, prior_blocker=f"B{at}", evidence="x" * 900 + f"\nopen in round {round_}")
-                    for at, row in enumerate(rows, 1)]
+        heads = [digit * 40 for digit in "abbde"]  # the second `b`: a round that only rebutted
+        report(rows, heads[0])
+        for at, head in enumerate(heads[1:], 1):
+            prior = keep(head)
+            self.assertIsNotNone(prior)
+            self.assertEqual(keep(head), prior, "the step run again")
+            first = len(rows) - 2  # the twins' ids in the kept report: a finding of the last round stands before them
+            fresh = dict(self.TWIN, line=10 + at, evidence="another")
+            twins = [dict(self.TWIN, prior_blocker=f"B{first + n}", evidence="x" * 900 + "\nstill open") for n in (1, 2)]
+            rows = [fresh, *twins]
+            report(rows, head, prior)
             for walk in ("the round", "its replay"):
-                with self.subTest(round=round_, walk=walk):
-                    self.assertEqual([supervisor.filed_as(row) for row in rows], items)
+                with self.subTest(round=at, walk=walk):
+                    self.assertEqual([supervisor.filed_as(row) for row in twins], items)
+
+    def test_a_kept_report_cut_short_by_a_fault_leaves_the_older_one(self):
+        """sd:16867: the kept report holds the one record of what a carried blocker was, so its write is whole or
+        none: a fault in it leaves the report the last review verified, and the step runs again from that."""
+        supervisor, report, keep = self.carrying()
+        rows = [dict(self.TWIN, evidence="x" * 990 + "A")]
+        [item] = [supervisor.filed_as(row) for row in rows]
+        report(rows, "a" * 40)
+        first = keep("b" * 40)
+        carried = dict(self.TWIN, prior_blocker="B1", evidence="x" * 900 + "\nstill open")
+        report([carried], "b" * 40, first)
+        with mock.patch("os.replace", side_effect=OSError("a fault")), self.assertRaises(OSError):
+            keep("d" * 40)
+        self.assertEqual(json.loads(supervisor.out("prior").read_text()), first)
+        report([carried], "d" * 40, keep("d" * 40))
+        self.assertEqual(supervisor.filed_as(carried), item)
+
+    def test_a_record_and_a_kept_report_from_before_originals_still_match(self):
+        """sd:16867: a build in flight across the upgrade holds records and a kept report that name no original. The
+        carried row was saved as itself, id included, and that is what the next round's report makes of it."""
+        supervisor, report, keep = self.carrying()
+        carried = dict(self.TWIN, prior_blocker="B1", evidence="x" * 900 + "\nstill open")
+        item = supervisor.filed_as(dict(self.TWIN, line=7, evidence="another"))
+        for original in ({}, {"original": None}, {"original": ["not", "text"]}):
+            with self.subTest(original):
+                self.db.execute("DELETE FROM state WHERE key LIKE 'build-run-filed:%'")
+                record_state(self.db, "checkpoint", key=f"build-run-filed:{supervisor.row['build']}:{item}",
+                             body={**carried, **original})
+                report([carried], "a" * 40)  # its digest names no kept report
+                again = dict(carried, evidence="x" * 900 + "\nopen again")
+                report([again], "b" * 40, keep("b" * 40))
+                self.assertEqual(supervisor.filed_as(again), item)
 
     def test_a_carried_id_reads_only_in_the_report_its_review_verified(self):
         """Review of sd:16832: an id past that report's blockers, no id, or another report names no blocker."""
@@ -9668,6 +9741,27 @@ class ItemCap(Case):
                                                   (item,)).fetchone()[0] for (item,) in self.db.execute(
                     "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id").fetchall()],
                                  expected)
+
+    def test_a_retry_past_the_cap_knows_a_blocker_carried_more_than_once(self):
+        """sd:16867 with sd:16865: the row the round file keeps for a Retry is itself a carried one here, so it
+        holds the identity of the first finding, which the item was filed as."""
+        self.runs_before()
+        (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "file", "reason": "a rare path"}]))
+        self.plan(claude=["pass", "fix1", "fix2", "rule_here"], sd_review=["blocking2", "carried2", "carried1", "carried1"])
+        capped = self.supervisor()
+        self.assertEqual(capped.run()["outcome"], "blocked")
+        [row] = json.loads(capped.round_file.read_text())
+        self.assertEqual(row[build_run_judge.CARRIED_ROW]["prior_blocker"], "B1")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: file - a rare path")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued", self.latest()["detail"])
+        self.assertEqual([self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'", (item,)).fetchone()[0]
+                          for (item,) in self.db.execute(
+                              "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %'").fetchall()], [2])
 
     def test_the_row_a_blocker_was_carried_from_adds_no_word_to_its_finding(self):
         """sd:16865: its longer evidence can name a file the cut row does not, and so lapse a ruling."""
