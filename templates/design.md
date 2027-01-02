@@ -15,7 +15,7 @@ The item's row holds status, progress and decisions; this page holds the shape.
 
 ## Approach
 
-<The shape of the solution, and the alternative you rejected with the reason.>
+<The best solution first, however large, with its cost in agent time, not a person's. Then the trims: what each one saves and what it loses. Name the alternative you rejected, with the reason.>
 
 ## Non-goals
 

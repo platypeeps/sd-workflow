@@ -37,6 +37,7 @@ Bare command names resolve only when the selected installation directory is on `
 ## The lane and gates
 
 - A builder works in its own worktree and reports its commits.
+- An unattended builder, and each of its fix rounds, starts without the operator's connected services: no Slack, mail, Jira or other MCP server (sd:16871). An item that needs one gets a question and is skipped.
 - An item that names a `docs/work/<date>-<slug>/` design in its title or body adds a new mechanism, with no mark to set (sd:15879): it builds alone, and its build reaches no review until it carries a failure table.
   `sd-ship lane enqueue` refuses it the same way, for a lead's own branch and for `--build`: nothing is queued or pushed until the body or each design.md it names holds the table (sd:15858).
 - Before the first build of a design its repository already holds, a fresh read-only agent reads it once (sd:16453). Its reading is a note on the build's lead item. Each question that would change the build is a question note there, all in one round, and the items go back to ready until you answer. An open question holds each fresh build of an item that names the design, and its answer reaches each such builder (sd:16479). A check with no answer says so in its note, and the build goes on. An item with no design, a later build of the same design and a branch that already holds work run no check.
