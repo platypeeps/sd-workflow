@@ -300,7 +300,8 @@ Gates and reviews:
   blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
   Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
   trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
-  A build files one finding once: its repeat, with the same evidence, goes on the item while that is open (sd:16832).
+  A build files one finding once: its repeat, with the same evidence, goes on the item while that is open (sd:16832),
+  in the Retry after the cap question too (sd:16865).
 - A cleared review's gate that failed only in unittest tests reruns those tests once, alone.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.

@@ -42,6 +42,7 @@ from .build_run_dispatch import _checks_environ
 from .build_run_judge import (
     CALL_DEPTH,
     CALL_HITS,
+    CARRIED_ROW,
     NAMED_DUNDERS,
     Unread,
     _grep,
@@ -373,7 +374,10 @@ class ReviewSteps:
         `B1` the first); None for a fresh finding or an id that names none. A carried row's evidence is no match
         for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The last report and
         its prior are the run's, or the ones of the run it resumed (`review_files`): a ruling round rules the
-        blockers of that report."""
+        blockers of that report. A Retry past the cap resumes no run, so its row holds the blocker, as
+        `blocked_round` kept it (sd:16865)."""
+        if isinstance(was := row.get(CARRIED_ROW), dict):
+            return was
         named = re.fullmatch(r"B([1-9][0-9]{0,5})", str(row.get("prior_blocker")))
         prior = self.verified_prior(*self.review_files()) if named else None
         if named is None or prior is None or not isinstance(prior.get("findings"), list):

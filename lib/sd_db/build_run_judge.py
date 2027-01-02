@@ -334,9 +334,13 @@ def ruleable(row: dict) -> bool:
     return row.get("line") != "-" and isinstance(path, str) and bool(path) and not path.startswith("<")
 
 
+#: The key `blocked_round` keeps a carried blocker's row of the verified report under, in the round file (sd:16865).
+CARRIED_ROW = "carried_row"
+
+
 def finding_words(row: dict) -> str:
-    """A finding's own words, its evidence among them: each field but its place."""
-    return " ".join(str(value) for key, value in row.items() if key not in ("path", "line", "instances"))
+    """A finding's own words, its evidence among them: each field but its place and the row it was carried from."""
+    return " ".join(str(value) for key, value in row.items() if key not in ("path", "line", "instances", CARRIED_ROW))
 
 
 def names_in(words: str, paths: Collection[str]) -> list[str]:
