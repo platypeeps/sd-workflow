@@ -8,7 +8,6 @@ from sd_db import (
     provider_controls,
     registry,
     reporting,
-    skills_catalog,
     workflow,
 )
 from sd_db.writes import add_note
@@ -32,7 +31,7 @@ roles:
 class WorkflowControls(BrowserSession):
     def setUp(self):
         super().setUp()
-        with_built_ins(self)  # the Skills and Metrics pages are plugins (sd:16356)
+        with_built_ins(self)  # the Metrics page is a plugin (sd:16356)
         root = Path(self.tmp.name).resolve()
         provider_file = root / "providers.yaml"
         provider_file.write_text(REGISTRY)
@@ -40,18 +39,10 @@ class WorkflowControls(BrowserSession):
         replacement = patch.object(registry, "read", side_effect=lambda path=None, **kw: original(path or provider_file, **kw))
         replacement.start()
         self.addCleanup(replacement.stop)
-        self.pack = root / "pack"
-        (self.pack / "skills").mkdir(parents=True)
-        (self.pack / "skills/paths.json").write_text(json.dumps({"paths": {"build": {"skills": []}}}))
-        (self.pack / "contrib/sd-fixture").mkdir(parents=True)
-        (self.pack / "contrib/sd-fixture/SKILL.md").write_text("---\nname: sd-fixture\ndescription: A fixture skill.\n---\nUse for testing.\n")
-        replacement = patch.object(skills_catalog, "location", return_value=(self.pack, {}))
-        replacement.start()
-        self.addCleanup(replacement.stop)
 
     def test_every_new_route_refuses_bad_session_before_work(self):
         before = self.snapshot()
-        for path in ("/api/metrics/providers", "/api/metrics/cap", "/api/skills/request", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
+        for path in ("/api/metrics/providers", "/api/metrics/cap", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
             self.assertEqual(self.post(path, {}, **{"X-SD-CSRF": "0" * 64})[0], 403, path)
             self.assertEqual(self.request(path)[0], 404, path)
         self.assertEqual(before, self.snapshot())
@@ -178,15 +169,9 @@ class WorkflowControls(BrowserSession):
                 self.assertEqual(self.post(path, body)[0], 404)
         self.assertEqual(before, self.snapshot())
 
-    def test_catalog_and_new_operations_reads_do_not_write(self):
+    def test_an_icon_read_does_not_write(self):
         before = self.snapshot()
-        with patch("subprocess.run", side_effect=AssertionError("catalog invoked a process")):
-            self.assertEqual(self.request("/api/skills", headers={"Cookie": self.cookie})[0], 200)
         self.assertEqual(self.request("/static/icon.svg")[0], 200)
-        self.assertEqual(before, self.snapshot())
-        skill = skills_catalog.catalog(self.connection)["skills"][0]
-        # sd:13637: the trial route is gone and writes nothing.
-        self.assertEqual(self.post("/api/skills/sd-fixture/try", {"revision": skill["revision"]})[0], 404)
         self.assertEqual(before, self.snapshot())
 
     def test_report_followups_gate_acknowledgement(self):

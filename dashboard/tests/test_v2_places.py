@@ -42,7 +42,6 @@ from sd_db import (
     workflow,
     writes,
 )
-from sd_db import votes as sd_votes
 from support import NOW, ScreenCase, before_5648, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_tasks import SHELL, STAND_IN, without_targets
@@ -1194,19 +1193,29 @@ document.querySelectorAll = sel => sel.startsWith('[data-place-view="briefs"]') 
     def docs(self, area="hoa"):
         more = {"tasks": {}, "briefs": {}, "reports": {"jobs": self.jobs}}
         found = {f"/api/{area}/{view}": [200, getattr(places, view)(self.connection, area, now=NOW, **more[view])] for view in more}
-        if area == "hoa":  # the area's plugin answers this one, over the same `sd_db.votes` rows (sd:16355)
+        if area == "hoa":  # the area's plugin answers this one, over the core's `vote` rows (sd:16355)
             found["/api/hoa/votes"] = [200, {"read": NOW, "area": area, "state": "read", "reason": "", "repo": self.hoa,
-                                            "rows": sd_votes.rows(self.connection, repo=self.hoa)}]
+                                            "rows": self.votes()}]
         return found
+
+    def vote(self, key, state, tally=None, **fields):
+        columns = {"repo": self.hoa, "key": key, "state": state, "tally": tally and json.dumps(tally), "created_at": NOW, "updated_at": NOW, **fields}
+        self.connection.execute(f"INSERT INTO vote ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", tuple(columns.values()))
+        self.connection.commit()
+
+    def votes(self):
+        """The rows as the hoa plugin's read gives them: open first, then the newest, the tally parsed."""
+        rows = self.connection.execute("SELECT * FROM vote ORDER BY (state = 'open') DESC, date DESC, key")
+        return [{**dict(row), "tally": row["tally"] and json.loads(row["tally"])} for row in rows]
 
 
     # pack sd:8050: HOA's Votes view: Open | All, open votes first, read-only.
     def test_the_votes_view_shows_open_votes_and_all_adds_the_closed_ones_with_each_column(self):
-        sd_votes.add(self.connection, self.hoa, "CI-1", {"date": "2026-10-02", "topic": "Crime policy",
-                     "motion": "Buy the <crime> policy.", "type": "email vote", "moved": "Ada", "seconded": "Ben",
-                     "votes": "Ada, Ben Yes; Cy No", "outcome": "adopted", "source": "mail 1"})
-        sd_votes.add(self.connection, self.hoa, "PG-1", {"date": "2026-09-29", "topic": "Inventory hours",
-                     "motion": "Approve the hours.", "votes": "not recorded", "outcome": "pending: not sent"})
+        self.vote("CI-1", "closed", {"Ada": "yes", "Ben": "yes", "Cy": "no"}, date="2026-10-02", topic="Crime policy",
+                  motion="Buy the <crime> policy.", type="email vote", moved="Ada", seconded="Ben",
+                  votes="Ada, Ben Yes; Cy No", outcome="adopted", source="mail 1")
+        self.vote("PG-1", "open", date="2026-09-29", topic="Inventory hours", motion="Approve the hours.", votes="not recorded",
+                  outcome="pending: not sent")
         out = self.run_page(self.ACTS + """await go('#view=votes'); R.open = ELS['votes-rows'].html; R.tally = ELS['votes-tally'].html;
 seg('votes', 'all'); await flush(); R.all = ELS['votes-rows'].html;""", self.docs())
         r = out["R"]
@@ -1225,7 +1234,7 @@ seg('votes', 'all'); await flush(); R.all = ELS['votes-rows'].html;""", self.doc
     def test_add_and_edit_vote_post_the_fields_and_the_revision_read_and_read_the_view_again(self):
         # pack sd:8058: Add vote posts every field typed with no revision; Edit posts only the fields changed, with the
         # revision the view read, as `sd votes edit --if-revision`. Each reads the view again; a stale edit does too.
-        sd_votes.add(self.connection, self.hoa, "PG-1", {"motion": "Approve the hours.", "outcome": "pending: not sent"})
+        self.vote("PG-1", "open", motion="Approve the hours.", outcome="pending: not sent")
         docs = self.docs()
         docs["/api/hoa/vote"] = [200, {"vote": {}}]
         out = self.run_page(self.ACTS + """await go('#view=votes'); R.rows = ELS['votes-rows'].html;
@@ -1346,8 +1355,7 @@ R.after = cmd('phone.redeploy').when(C.get('phone'));""", docs)
         # pack sd:8058 review: an <input> drops newlines, so a multiline motion read back changed and an outcome edit
         # posted the motion stripped too. The form shows each text field as the browser would, then Edit posts only the
         # field typed.
-        sd_votes.add(self.connection, self.hoa, "PG-1", {"motion": "Approve the hours.\nSecond line.", "notes": "a\nb",
-                                                         "outcome": "pending: not sent"})
+        self.vote("PG-1", "open", motion="Approve the hours.\nSecond line.", notes="a\nb", outcome="pending: not sent")
         docs = self.docs()
         docs["/api/hoa/vote"] = [200, {"vote": {}}]
         out = self.run_page("""await go('#view=votes');
@@ -1362,7 +1370,7 @@ shellRun(c, o); await flush();""", docs)
     def test_no_vote_and_no_open_vote_say_which(self):
         out = self.run_page("await go('#view=votes'); R.none = ELS['votes-rows'].html;", self.docs())
         self.assertIn("No vote is recorded for this checkout.", out["R"]["none"])
-        sd_votes.add(self.connection, self.hoa, "CI-1", {"outcome": "adopted"})
+        self.vote("CI-1", "closed", outcome="adopted")
         out = self.run_page("await go('#view=votes'); R.closed = ELS['votes-rows'].html;", self.docs())
         self.assertIn("No open vote. All lists the 1 closed vote.", out["R"]["closed"])
 

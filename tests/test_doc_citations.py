@@ -2654,7 +2654,7 @@ class ACitationPastTheEndOfItsFile(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             doc = pathlib.Path(tmp) / "doc.md"
-            doc.write_text("`frontmatter` (`lib/sd_pack/sd_skill.py:217`)\n",
+            doc.write_text("`frontmatter` (`lib/sd_pack/sd_restore.py:217`)\n",
                            encoding="utf-8")
             self.assertEqual([row.reason for row in classify([doc])],
                              ["line-past-end"])

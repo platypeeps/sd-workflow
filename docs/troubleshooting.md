@@ -44,6 +44,7 @@ That is `~/sd-workflow` when the install line made it; use your own folder if it
 
 **Plugins**
 
+- `ships with the ... plugin, which is not registered here`: [A command needs its plugin](#a-command-needs-its-plugin)
 - A page is missing, `did not import`, `is written for interface`: [A plugin does not load](#a-plugin-does-not-load)
 - `is off on this machine, so nothing was written`: [A built-in page is off](#a-built-in-page-is-off)
 - `HEAD is detached`, `does not fast-forward`, `uncommitted or untracked files`: [A plugin does not update](#a-plugin-does-not-update)
@@ -212,6 +213,13 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **Check.** The warning is gone from Machines. [Security](configuration.md#security) says how tools read secrets.
 
 ## Plugins
+
+### A command needs its plugin
+
+- **You see.** `sd skill list`, `sd skill-adopt` or `sd votes list` says `ships with the skills plugin, which is not registered here (sd plugin add)`, or names the hoa plugin. Skills is not in the sidebar, and `/skills` says `the page ships with the skills plugin`.
+- **Why.** These commands and the Skills page moved from the pack to the public plugin repository. A machine that had them before has to register the plugin once.
+- **Fix.** Clone or update the public `sd-plugins` repository. Then run `sd plugin add PATH/skills`, or `sd plugin add PATH/hoa` for `sd votes`, and restart the dashboard.
+- **Check.** `sd skill list` or `sd votes list` answers, and Skills is in the sidebar.
 
 ### A plugin does not load
 

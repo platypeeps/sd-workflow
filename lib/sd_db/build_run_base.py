@@ -303,6 +303,8 @@ The blockers:
 """
 #: The checkpoint key prefix of a blocker a REJECT or FILE ruling cleared, by run, head and number.
 RULED = "build-run-ruled:"
+#: The checkpoint key prefix of a blocker filed as a follow-up item, by build and item (sd:16832).
+FILED = "build-run-filed:"
 # `sd-review`'s REPEAT_NOTE and RULED_NOTE: the end of a repeat's summary that it held back as advisory.
 HELD_NOTES = ("[downgraded: repeats a rebutted finding, no evidence cited]",
               "[downgraded: repeats a blocker a build ruling rejected]")

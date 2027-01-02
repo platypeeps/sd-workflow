@@ -222,13 +222,10 @@ Decline posts the core's `/api/triage/decline`, which Today's page declares.
 Decide's Ideas shows the newsroom's inbox leads under News leads, from
 `/api/decide/leads`, with the same Decline at score 10 and 14 days.
 
-**Skills** is `/skills`, a built-in plugin (sd:16356): the command pack's skill
-catalog with each skill's use in the last three weeks, read from
-`GET /api/skills` (`skills_screen.document`). Review, Promote and Demote
-post `POST /api/skills/request`; Re-import and Evaluate run
-`sd skill intake` and install only on an approved revision, and
-Rollback swaps back to the copy the last install replaced; Run,
-Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/intake.md`](docs/pages/intake.md) has the detail.
+**Skills** is `/skills`, the skills plugin's page (sd:16812): its code and its
+document are in the plugin's repository. The core keeps `skill_use`, the
+`skill.*` Run actions and `POST /api/skill-reviews/<id>/apply`, Details' Apply
+proposals, which refuses and names the plugin without it.
 
 **Operations** is gone: each area moved to the page that holds its subject, and the
 rail's Fleet group no longer lists it; its addresses answer 404.
