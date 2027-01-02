@@ -217,6 +217,9 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
         if tail is None:
             raise NotFound(f"no item {path[len('/item/'):]!r}")
         raise Moved(f"/items/{tail[1]}")
+    if path == "/skills":  # the core's own page until sd:16812
+        raise NotFound("/skills: the page ships with the skills plugin, which did not load here. Add it with `sd plugin add`, "
+                       "then restart the dashboard; Settings, under Plugins, lists each plugin")
     raise NotFound(path)
 
 

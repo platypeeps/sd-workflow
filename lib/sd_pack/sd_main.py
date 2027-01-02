@@ -80,6 +80,7 @@ import time as time
 from collections.abc import Callable as Callable
 from collections.abc import Iterator as Iterator
 from importlib import import_module
+from types import ModuleType
 from typing import Any as Any
 
 import sd_ci
@@ -97,8 +98,6 @@ import sd_repo_detect as sd_repo_detect
 import sd_repo_policy as sd_repo_policy
 import sd_restore
 import sd_shadow
-import sd_skill
-import sd_votes
 import sd_work
 import sd_writing
 from sd_main_base import CORE_SETTINGS as CORE_SETTINGS
@@ -131,6 +130,7 @@ from sd_main_plugin import describe as describe
 from sd_main_plugin import described as described
 from sd_main_plugin import digest as digest
 from sd_main_plugin import dropped as dropped
+from sd_main_plugin import module as plugin_module
 from sd_main_plugin import plugin_git as plugin_git
 from sd_main_plugin import registered as registered
 from sd_main_plugin import roll_back as roll_back
@@ -159,7 +159,54 @@ from sd_main_store import parse_sections as parse_sections
 from sd_main_store import render_field as render_field
 
 
-def build_parser() -> argparse.ArgumentParser:
+def shipped(prefix: str, name: str) -> ModuleType:
+    """`name` from the plugin registered as `prefix`, or the refusal that names the plugin (sd:16812)."""
+    try:
+        return plugin_module(prefix, name)
+    except ImportError as error:
+        raise Refusal(str(error)) from error
+
+
+def add_skill_verbs(trying: Any) -> None:
+    """The `sd skill` verbs the skills plugin answers: every one but `scan` (sd:16812)."""
+    sd_skill = shipped("skills", "sd_skill")
+    skill_lister = trying.add_parser(
+        "list",
+        help="what each path names and what is in contrib/")
+    skill_lister.add_argument(
+        "--usage", action="store_true",
+        help="print each skill's recorded uses beside its status")
+    skill_lister.set_defaults(handler=sd_skill.skill_list)
+
+    # Promotion and demotion file one task each and open nothing
+    # themselves: no branch, no request against `main`, and no move in this
+    # checkout. Criterion 27: the library files the task, never the dashboard.
+    # The task queues no runner build (system sd:5477).
+    promoter = trying.add_parser(
+        "promote",
+        help="file one task to move a contrib/ skill onto a path")
+    promoter.add_argument("name", help="a directory under contrib/")
+    promoter.add_argument(
+        "--path", required=True,
+        help="which path names it once installed: research, development or act")
+    promoter.set_defaults(handler=sd_skill.skill_promote)
+
+    demoter = trying.add_parser(
+        "demote",
+        help="file one task to move a skill back to contrib/")
+    demoter.add_argument("name", help="a directory under skills/")
+    demoter.set_defaults(handler=sd_skill.skill_demote)
+    for skill_parser in (skill_lister, promoter, demoter):
+        skill_parser.add_argument("--json", action="store_true")
+        if skill_parser is not skill_lister:
+            skill_parser.add_argument("--if-revision")
+    sd_skill.register_extra(trying)
+
+
+def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
+    """The command line of `sd`. A plugin's verbs join it only when `argv` names their group: another verb loads no
+    plugin code, and with no `argv` the parser holds the core's own verbs."""
+    named = argv or []
     parser = argparse.ArgumentParser(prog="sd", description=__doc__.splitlines()[0],
                                      epilog="Exit codes: 0 done, 1 refused, 2 usage.")
     sd_lib.directory_option(parser)
@@ -396,37 +443,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="skills: list, promote, demote, review and intake")
     trying = skill.add_subparsers(dest="verb", required=True)
 
-    skill_lister = trying.add_parser(
-        "list",
-        help="what each path names and what is in contrib/")
-    skill_lister.add_argument(
-        "--usage", action="store_true",
-        help="print each skill's recorded uses beside its status")
-    skill_lister.set_defaults(handler=sd_skill.skill_list)
-
-    # Promotion and demotion file one task each and open nothing
-    # themselves: no branch, no request against `main`, and no move in this
-    # checkout. Criterion 27: the library files the task, never the dashboard.
-    # The task queues no runner build (system sd:5477).
-    promoter = trying.add_parser(
-        "promote",
-        help="file one task to move a contrib/ skill onto a path")
-    promoter.add_argument("name", help="a directory under contrib/")
-    promoter.add_argument(
-        "--path", required=True,
-        help="which path names it once installed: research, development or act")
-    promoter.set_defaults(handler=sd_skill.skill_promote)
-
-    demoter = trying.add_parser(
-        "demote",
-        help="file one task to move a skill back to contrib/")
-    demoter.add_argument("name", help="a directory under skills/")
-    demoter.set_defaults(handler=sd_skill.skill_demote)
-    for skill_parser in (skill_lister, promoter, demoter):
-        skill_parser.add_argument("--json", action="store_true")
-        if skill_parser is not skill_lister:
-            skill_parser.add_argument("--if-revision")
-    sd_skill.register_extra(trying)
+    # Without the plugin, `sd skill` alone and its help still show `scan`, and say why the others are not there.
+    if named[:1] == ["skill"] and named[1:2] != ["scan"]:
+        try:
+            add_skill_verbs(trying)
+        except Refusal as refusal:
+            if named[1:2] not in ([], ["-h"], ["--help"]):
+                raise
+            skill.epilog = f"Only scan is here: {refusal}."
 
     # The nightly. It lives under `skill` and not at the top level because
     # what it produces is each skill's use count, which `sd skill list` shows.
@@ -497,7 +521,10 @@ def build_parser() -> argparse.ArgumentParser:
     sd_controls.register(groups)
     sd_fleet.register_fleet(groups)
     sd_ci.register_ci(groups)
-    sd_votes.register_votes(groups)
+    if named[:1] == ["votes"]:
+        shipped("hoa", "sd_votes").register_votes(groups)
+    else:
+        groups.add_parser("votes", help="board votes: add, edit, list, show or import")
     return parser
 
 
@@ -560,7 +587,7 @@ FOLDED_VERBS = {
         lambda: import_module("sd_pr_state_cli").main,
         "live pull-request state for this repository; reads only"),
     "skill-adopt": (
-        lambda: import_module("sd_skill_adopt_cli").main,
+        lambda: shipped("skills", "sd_skill_adopt_cli").main,
         "adopt an outside skill through screen, lint and provenance"),
     "status": (
         lambda: import_module("sd_status_cli").main,
@@ -599,6 +626,9 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
     entry, _summary = FOLDED_VERBS[verb]
     try:
         return int(entry()(argv))
+    except Refusal as refusal:
+        print(f"sd: {refusal}", file=sys.stderr)
+        return 1
     except SystemExit as stop:
         # A usage error, or `--help`: an exit status, as `main` returns one for its own parser.
         if stop.code is None or isinstance(stop.code, int):
@@ -608,7 +638,6 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
     from_line = argv is None
     if argv is None:
         # A follow re-runs `sys.argv` from DIR: a relative script path would resolve there.
@@ -620,6 +649,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] in FOLDED_VERBS:
         return folded_verb(directory, argv[0], argv[1:], from_line=from_line)
     try:
+        parser = build_parser(argv)
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)
         if args.chdir is not None:
@@ -629,6 +659,9 @@ def main(argv: list[str] | None = None) -> int:
                 sd_lib.enter_directory(directory, error=UsageError)
             except UsageError as error:
                 parser.error(str(error))
+    except Refusal as refusal:
+        print(f"sd: {refusal}", file=sys.stderr)
+        return 1
     except SystemExit as exit_code:
         return 2 if exit_code.code else 0
     if from_line and directory is not None:
@@ -639,25 +672,9 @@ def main(argv: list[str] | None = None) -> int:
     sd_lib.on_mismatch = follow_and_rerun
     try:
         return int(args.handler(args))
-    except Refusal as refusal:
-        print(f"sd: {refusal}", file=sys.stderr)
-        return 1
-    except sd_lib.ConfigError as error:
-        print(f"sd: {error}", file=sys.stderr)
-        return 1
-    except sd_restore.RestoreRefusal as refusal:
-        print(f"sd: {refusal}", file=sys.stderr)
-        return 1
-    except sd_skill.SkillRefusal as refusal:
-        print(f"sd: {refusal}", file=sys.stderr)
-        return 1
-    except sd_codex.CodexRefusal as refusal:
-        print(f"sd: {refusal}", file=sys.stderr)
-        return 1
-    except sd_handoff_rows.RowsRefusal as refusal:
-        print(f"sd: {refusal}", file=sys.stderr)
-        return 1
-    except sd_work.WorkRefusal as refusal:
+    # The skills plugin's own refusal comes last: its module is loaded only for its verbs.
+    except (Refusal, sd_lib.ConfigError, sd_restore.RestoreRefusal, sd_codex.CodexRefusal, sd_handoff_rows.RowsRefusal,
+            sd_work.WorkRefusal, getattr(sys.modules.get("sd_skill"), "SkillRefusal", Refusal)) as refusal:
         print(f"sd: {refusal}", file=sys.stderr)
         return 1
     except UsageError as error:

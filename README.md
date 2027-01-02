@@ -93,7 +93,7 @@ Every setting is in [WORKFLOW.md § Standing authorization](WORKFLOW.md#standing
 
 One repository, one prefix, one machine-scope install. The pack renders its
 `sd-*` surfaces into the AI tools installed on a machine and gets out of the
-way. `sd --help` and `sd skill list` enumerate the installed commands and skills. It
+way. `sd --help` lists the installed commands and `skills/` holds the skills. It
 does not install anything into the repositories you work in.
 
 What renders is what a path names. `skills/paths.json` describes three
@@ -101,7 +101,7 @@ pipelines — **research**, claims to a verdict ledger; **development**, check t
 review to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
 this repository, versioned, documented, and not installed. `sd skill promote
-<name> --path <path>` files the task that moves one onto a path.
+<name> --path <path>`, from the skills plugin, files the task that moves one onto a path.
 
 A repository can extend the framework from the other side. `sd plugin add`
 registers a **domain pack** — its own manifest, its own `<prefix>-*` skills, its

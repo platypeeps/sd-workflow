@@ -143,11 +143,15 @@ def _post_palette_run(post, match, values):
 
 
 def _post_skill_review(post, match, values):
-    from sd_db import skills_catalog
+    from sd_dashboard import pack_module
 
     if set(values) != {"revision", "notes"}:
         raise ValueError("Select proposals and provide the current review revision.")
-    return lambda connection: skills_catalog.apply_proposals(connection, int(match[1]), values["notes"], expected_revision=values["revision"], who="dashboard")
+    try:
+        catalog = pack_module("sd_skills_catalog")
+    except ImportError as error:
+        raise ValueError(str(error)) from error
+    return lambda connection: catalog.apply_proposals(connection, int(match[1]), values["notes"], expected_revision=values["revision"], who="dashboard")
 
 
 def _post_service(post, match, values):

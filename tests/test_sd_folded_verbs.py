@@ -1,9 +1,10 @@
 """The utility commands are `sd` verbs; the old `sd-*` names are thin shims (sd:13597).
 
-`sd note`, `sd rules`, `sd size-report`, `sd pr-state`, `sd skill-adopt` and
-`sd status` print what `sd-rules`, `sd-size-report`, `sd-pr-state`,
-`sd-skill-adopt` and `sd-status` print; each old name only runs `sd` with
-its verb, until every caller moves. `note`'s old name is gone (sd:12589).
+`sd note`, `sd rules`, `sd size-report`, `sd pr-state` and `sd status` print
+what `sd-rules`, `sd-size-report`, `sd-pr-state` and `sd-status` print; each
+old name only runs `sd` with its verb, until every caller moves. `note`'s old
+name is gone (sd:12589). `skill-adopt` runs from the skills plugin, so
+`tests/test_plugin_verbs.py` holds it (sd:16812).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN = REPO_ROOT / "bin"
 #: The entry of each verb's module that is not `main`.
 ENTRIES = {"rules": "run_rules_for", "size-report": "run_size_report"}
-FOLDED = ("note", "rules", "size-report", "pr-state", "skill-adopt", "status")
+FOLDED = ("note", "rules", "size-report", "pr-state", "status")
 #: The verbs whose old name is still a command.
 SHIMS = FOLDED[1:]
 
@@ -157,7 +158,7 @@ class TheFollow(unittest.TestCase):
             def parse_args(self, _argv):
                 return argparse.Namespace(chdir=None, handler=lambda _args: seen.update(argv=list(sys.argv)) or 0)
 
-        with mock.patch.object(sd_main, "build_parser", Parser), \
+        with mock.patch.object(sd_main, "build_parser", lambda _argv: Parser()), \
                 mock.patch.object(sd_lib, "on_mismatch", None), \
                 mock.patch.object(sys, "argv", ["bin/sd", "-C", "tests", "today"]):
             self.assertEqual(sd_main.main(), 0)
@@ -188,7 +189,7 @@ class TheSelection(unittest.TestCase):
 
 #: Arguments each verb parses cleanly, so a run reaches the directory check.
 MINIMAL = {"note": ("list", "1"), "rules": ("--for", "README.md"), "size-report": (), "pr-state": (),
-           "skill-adopt": ("-",), "status": ()}
+           "status": ()}
 
 
 class TheDirectoryAsTyped(unittest.TestCase):

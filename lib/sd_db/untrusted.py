@@ -5,7 +5,7 @@ or Jira title or comment, a fetched page or repository. sd hands it to an agent 
 or, where the agent fetches it itself, with `RULE` in its prompt:
 
     place                                      outside text                                    agent
-    sd_skill_intake.review_prompt              an upstream repository's digest                 claude -p, no tools
+    sd_skill_intake (skills plugin)            an upstream repository's digest                 claude -p, no tools
     sd_ship_cli_copilot.refuse_unresolved_...  each unresolved review thread's first line      the session that merges
     sd_mail_email_draft.prompt (mail plugin)   the item, its alert titles and notes            claude -p, no tools
     issue_filing.prompt_input                  the item, its alert titles and notes            claude -p, no tools

@@ -16,7 +16,7 @@ import stat
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session, health_collectors, run_actions
+from sd_dashboard import fix_session, health_collectors, run_actions, v2
 from sd_db import contributions, repos, upsert_repo
 from sd_db.workflow import WorkflowError
 from support import with_built_ins  # type: ignore[import-not-found]
@@ -49,7 +49,10 @@ class Run(BrowserSession):
     def setUp(self):
         self.backend = Jobs()
         super().setUp()
-        with_built_ins(self)  # skill.* goes with Skills (sd:16356)
+        with_built_ins(self)
+        skills = patch.dict(v2.SECTIONS, {"Skills": "/skills"})  # skill.* goes with the skills plugin's page (sd:16812)
+        skills.start()
+        self.addCleanup(skills.stop)
         root = Path(self.tmp.name).resolve()
         self.log, self.bin = root / "ran", root / "bin"
         self.bin.mkdir()
@@ -404,6 +407,12 @@ class TheWrites(Run):
                       ({"action": "skill.run", "skill": "demo", "repo": str(self.home)}, 400, "not a registered repository"),
                       ({"action": "skill.adopt", "source": "o/r; rm -rf ~"}, 400, "Adopt takes owner/repo"),
                       ({"action": "skill.adopt", "source": "https://example.test/o/r"}, 400, "Adopt takes owner/repo")])
+
+    def test_without_the_skills_page_each_skill_action_is_unknown(self):
+        del v2.SECTIONS["Skills"]
+        for name in ("skill.scan", "skill.run", "skill.adopt"):
+            self.refused([({"action": name}, 400, "Choose one of")])
+        self.assertEqual(self.launched, [])
 
     def test_adopt_starts_sd_skill_adopt_in_the_pack_and_a_herdr_refusal_is_its_exit(self):
         from sd_dashboard import pack_library

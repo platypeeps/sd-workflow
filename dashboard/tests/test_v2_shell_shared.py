@@ -69,7 +69,7 @@ LAMP_ONLY = re.compile(r'(?m)^\s*((\.annunciator\s+)?\.cell(\s*[{,]|:hover|:focu
 SHELL_ONLY = re.compile(LAMP_ONLY.pattern + r'|^\s*\.(fbar|fseg|fsum|tok)\b' + r'|^\s*\.ledger(\s+(th|td)\s*[{,]|\s*[{,]|\s+col\b|\s+tbody tr(:hover td|\[aria-selected="true"\] td)?\s*[{,])')
 # The pages whose script draws an annunciator; each draws it through markup.cells. Today's lamps are server HTML that
 # today.js fills in place, so its test reads today.html against the same grammar.
-LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "metrics", "reports", "intake")
+LAMP_PAGES = ("activity", "briefs", "contributions", "designs", "health", "metrics", "reports")
 # One lamp as markup.cells draws it: a link, a button or a div; the page's attributes; then the label, the value and words
 # for a screen reader. A page that draws a lamp by hand fails here.
 CELL = re.compile(r'<li><(button|a|div) class="cell(?: [\w-]+)?"(?: type="button"| href="[^"]*")?((?: [\w-]+="[^"]*")*)>'
@@ -1373,7 +1373,6 @@ class TheTableGrammar(unittest.TestCase):
         for page, call in [("designs.js", "shell.view.split('pages', ROWS.filter(fits).map(r => ({ area: areaOf(r) })));"),
                            ("activity.js", "window.shell.view.split('timeline', EVENTS.filter(fits));"),
                            ("briefs.js", "shell.view.split('list', BRIEFS.filter(fits));"),
-                           ("intake.js", "window.shell.view?.count('catalog', DOC ? v.length : null);"),
                            ("management.js", "shell.view.count('repos', rows.length);"),
                            ("documents.js", "window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));"),
                            ("learning.js", "window.shell.view.split(id, fits(id)); else window.shell.view.count(id, null);")]:
