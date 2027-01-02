@@ -103,6 +103,27 @@ class DraftSection(unittest.TestCase):
             with self.subTest(text=missing), self.assertRaisesRegex(WorkflowError, "nonempty Draft section"):
                 self.build(missing)
 
+    def test_only_spaces_and_tabs_close_a_fence_or_make_a_blank_line(self):
+        """sd:16842: a no-break space was stripped, so a code line read as the closing fence and notes got out."""
+        for space in ("\u00a0", "\u2003", "\u3000", "\x0c", "\x1f"):
+            for example in (f"```md\n```{space}\n## Draft\nsecret\n```\n",
+                            f"Text\n{space}\n2. more\n   ```md\n## Draft\nsecret\n   ```\n"):
+                with self.subTest(space=space, example=example):
+                    self.assertIsNone(draft_section(example), "the example is no draft")
+                    self.assertEqual(draft_section(example + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        self.assertEqual(draft_section("```md\nx\n``` \t\n## Draft\nThe prose."), "The prose.")
+
+    def test_only_spaces_and_tabs_may_follow_the_heading(self):
+        """sd:16842: a no-break space after `## Draft` was stripped, so a notes line read as the heading."""
+        for space in ("\u00a0", "\u2003", "\u3000", "\x0c", "\x1f"):
+            notes = f"## Draft{space}\nsecret\n"
+            with self.subTest(space=space):
+                self.assertIsNone(draft_section(notes), "the notes line is no draft heading")
+                self.assertEqual(draft_section(notes + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        for heading in ("## Draft", "## Draft  ", "## Draft\t", "## Draft \t ", "## Draft\r"):
+            with self.subTest(heading=heading):
+                self.assertEqual(draft_section(f"Notes.\n{heading}\nThe prose."), "The prose.")
+
     def test_a_fence_that_opens_on_a_list_marker_hides_only_its_example(self):
         for marker in ("- ", "* ", "+ ", "1. ", "10) ", "  - ", "- - ", "-\t"):
             pad = " " * len(marker.expandtabs(4))

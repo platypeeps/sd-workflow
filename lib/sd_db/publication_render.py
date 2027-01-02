@@ -166,15 +166,16 @@ def draft_section(document: str) -> str | None:
     empty = para = False  # the item has no text yet; the line above is a paragraph of the document
     for line in text.split("\n"):
         end += len(line) + 1
-        flat = line.expandtabs(4).rstrip() + " "  # the space gives an empty item (`-`) its text column
+        # Strip spaces and tabs only: a no-break space is text. The added space gives an empty item (`-`) its column.
+        flat = line.expandtabs(4).rstrip(" ") + " "
         if closing is not None:
             if closing.fullmatch(flat):
                 closing = None
-        elif flat.isspace():
+        elif flat == " ":
             inset, empty, para = 0 if empty else inset, False, False
         elif inset and flat.startswith(" " * inset):
             empty = False
-        elif line.rstrip() == "## Draft":
+        elif line.rstrip(" \t\r") == "## Draft":  # a stray carriage return ends a line too; other spaces are text
             return text[end:]
         elif para and _UNDERLINE.fullmatch(flat):
             inset, para = 0, False
