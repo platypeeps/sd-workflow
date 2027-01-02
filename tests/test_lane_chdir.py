@@ -43,10 +43,10 @@ class EveryCommandTests(unittest.TestCase):
     """sd:11273. `-C` on every command a caller runs in a checkout, not the lane commands alone."""
 
     # Hooks read their event from stdin; `sd-handoff` takes `--cwd`; `sd db` takes
-    # the path it acts on as an operand.
+    # the path it acts on as an operand; the skills plugin prints `sd-skill-adopt`'s help (sd:16812).
     NOT_A_CHECKOUT_COMMAND = frozenset({"sd-builder-guard", "sd-handoff", "sd-handoff-restore", "sd-issue-guard",
                                         "sd-session-beat", "sd-session-threads", "sd-session-trail",
-                                        "sd-skill-use"})
+                                        "sd-skill-adopt", "sd-skill-use"})
 
     def test_every_command_help_lists_c(self) -> None:
         commands = sorted(path.name for path in BIN.iterdir()

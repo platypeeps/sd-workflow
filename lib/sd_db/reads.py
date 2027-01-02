@@ -422,7 +422,7 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
               f"'$.{KEPT_FOLLOWUPS}'))")
 
 
-#: The session of skill intake's watch questions, a copy of `sd_skill_intake.REVIEW_SESSION`: a test holds them equal.
+#: The session of skill intake's watch questions, a copy of the skills plugin's `sd_skill_intake.REVIEW_SESSION`, whose tests hold them equal.
 WATCH_SESSION = "skill-intake-review"
 #: SQL: a question that waits on the operator though its item is parked. On one no hand parked (`writes.park_record`'s
 #: `hand`): each one, whatever status the park left (sd:14276, sd:16447); a writing piece's park is a person's, with no

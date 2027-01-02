@@ -423,7 +423,7 @@ DETAIL_KINDS = ("task", "followup")
 #: `contribution` is written by `contributions.configure` and read by
 #: `contributions._registered`, which takes only `contributions.KINDS` rows
 #: -- a move away and back would skip its one-per-pull-request and
-#: dependency-cycle checks; `skill_review` is written by `skills_catalog` onto the `task` rows
+#: dependency-cycle checks; `skill_review` is written by the skills plugin onto the `task` rows
 #: that promote, demote or apply proposals to a skill, which the runner and
 #: `delivery_candidates` read by kind.
 PRODUCED_FIELDS = ("contribution", "skill_review")

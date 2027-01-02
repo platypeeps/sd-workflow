@@ -62,6 +62,7 @@ from support import (
     record_cost,
     with_built_ins,
 )
+from test_v2_nav_split import moved
 from test_v2_queue import RealLane
 from test_v2_read import READ_SHELL
 from test_v2_shell_shared import TheRail
@@ -4813,6 +4814,18 @@ class TheLaneTimes(RealLane):
 
         self.assertFalse(hasattr(queue_screen, "times"))
         self.assertNotIn("times", queue_screen.document(self.connection, now=NOW)["lanes"][0])
+
+
+class TheOldAddress(unittest.TestCase):
+    def test_an_old_skills_address_opens_the_skills_plugins_usage_with_its_query(self):
+        self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills", pages={"Skills": "/skills"}),
+                         [["replace", "/skills?row=sd-used#view=usage"]])
+        # sd:11196: a former panel's address opens the group that holds it; a group's own stays.
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [["replace", "#view=flow"]])
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=flow"), [])
+
+    def test_with_no_skills_page_it_stays_on_metrics(self):
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=skills", pages={"Metrics": "/metrics"}), [])
 
 
 if __name__ == "__main__":

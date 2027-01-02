@@ -17,8 +17,6 @@ from sd_db import (
     registry,
     reporting,
     retention,
-    runner,
-    skills_catalog,
     workflow,
     writes,
 )
@@ -29,7 +27,6 @@ from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
     create_item,
-    record_skill_use,
     resolve_note,
     transition,
     upsert_repo,
@@ -76,9 +73,6 @@ class Controls(unittest.TestCase):
 
     def snapshot(self):
         return tuple(self.db.iterdump())
-
-    def catalog(self):
-        return skills_catalog.catalog(self.db, root=self.repo, home=self.root)
 
     def test_provider_replacement_is_atomic_and_guarded(self):
         state = provider_controls.snapshot(self.db)
@@ -315,125 +309,6 @@ class Controls(unittest.TestCase):
         provider_controls.set_cap(self.db, "c", 1.00, expected_revision=state["revision"], who="operator")
         row = ledger.reserve(self.db, bill="c", bound=0.10, call_id="two", owner_pid=os.getpid())
         self.assertEqual(self.db.execute("SELECT source, bill FROM cost WHERE id=?", (row,)).fetchone()[:2], ("reserved", "c"))
-
-    def test_use_rows_come_back_oldest_first_with_their_time_skill_and_surface(self):
-        record_skill_use(self.db, "sd-later", surface="codex", mode="direct", timestamp="2026-09-22T10:00:00Z")
-        record_skill_use(self.db, "sd-earlier", surface="claude", mode="direct", timestamp="2026-09-01T10:00:00Z")
-        rows = skills_catalog.use_rows(self.db)
-        self.assertEqual([(row["skill"], row["surface"]) for row in rows], [("sd-earlier", "claude"), ("sd-later", "codex")])
-        self.assertEqual(sorted(rows[0]), ["skill", "surface", "timestamp"])
-
-    def test_catalog_reads_files_and_usage_without_mutation(self):
-        record_skill_use(self.db, "sd-test", surface="codex", mode="direct")
-        before = self.snapshot()
-        skill = self.catalog()["skills"][0]
-        self.assertEqual(skill["status"], "contrib"); self.assertIn("bounded fixture", skill["when"])
-        self.assertEqual(skill["uses"], [{"surface": "codex", "mode": "direct", "count": 1}])
-        self.assertEqual(before, self.snapshot())
-        self.assertNotIn("trial", skill); self.assertTrue(self.skill.exists())
-        self.assertEqual(self.git("status", "--porcelain"), "")
-
-    def test_catalog_reads_block_descriptions_without_consuming_other_metadata(self):
-        lines = [
-            "Remove signs of AI-generated writing from text. Use when editing or reviewing",
-            "text to make it sound more natural and human-written.",
-            "",
-            "Detects and fixes filler phrases.",
-        ]
-        for style, expected in (
-            ("|", "\n".join(lines)),
-            ("|-", "\n".join(lines)),
-            ("|2-", "\n".join(lines)),
-            (">", " ".join(lines[:2]) + "\n" + lines[3]),
-            (">+", " ".join(lines[:2]) + "\n" + lines[3]),
-            (">-2 # Wrapped description", " ".join(lines[:2]) + "\n" + lines[3]),
-        ):
-            with self.subTest(style=style):
-                self.skill.write_text(
-                    "---\nname: sd-test\ndescription: " + style + "\n"
-                    + "\n".join("  " + line for line in lines)
-                    + "\nlicense: MIT\nmetadata:\n  version: \"2.9.1\"\n---\n# Skill\n"
-                )
-                before = self.snapshot()
-                skill = self.catalog()["skills"][0]
-                self.assertEqual(skill["description"], expected)
-                self.assertEqual(skill["when"], " ".join(expected.split()))
-                self.assertEqual(before, self.snapshot())
-
-    def test_catalog_empty_description_does_not_read_the_next_field(self):
-        for description in ("description:\n", "description: |\n", ""):
-            with self.subTest(description=description):
-                self.skill.write_text(
-                    "---\nname: sd-test\n" + description
-                    + "license: MIT\n---\n# Skill\n"
-                )
-                skill = self.catalog()["skills"][0]
-                self.assertEqual(skill["description"], "No description declared.")
-
-    def test_catalog_folded_description_preserves_indented_examples(self):
-        self.skill.write_text(
-            "---\nname: sd-test\ndescription: >-\n"
-            "  Run the example:\n    sd status\n  Then inspect the result.\n"
-            "license: MIT\n---\n# Skill\n"
-        )
-        skill = self.catalog()["skills"][0]
-        self.assertEqual(skill["description"], "Run the example:\n  sd status\nThen inspect the result.")
-
-    def test_review_accept_many_queues_one_and_preserves_dirty_checkout(self):
-        (self.repo / "unrelated.txt").write_text("Operator work")
-        before_git = self.git("status", "--porcelain")
-        state = skills_catalog.request(self.db, "sd-test", "review", root=self.repo, home=self.root, who="operator")
-        item = state["item"]["id"]
-        # A review request files its item and queues nothing (system sd:5477); the runner's half is queued here.
-        self.assertNotIn("builds", state)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM build").fetchone()[0], 0)
-        build = runner.enqueue(self.db, [item], role="reviewer", scope="skill-review", who="test")[0]["id"]
-        registry.seed(self.db, registry.read(connection=self.db))
-        self.db.execute("UPDATE build SET status='running',provider='claude' WHERE id=?", (build,))
-        source = json.loads(state["item"]["fields"])["skill_review"]
-        document = {"version": 1, "item": item, "source_sha256": source["source_sha256"], "proposals": [
-            {"path": "contrib/sd-test/SKILL.md", "line_start": 5, "line_end": 6, "body": "Clarify entry condition"},
-            {"path": "contrib/sd-test/SKILL.md", "line_start": 6, "line_end": 6, "body": "Give a bounded example"}]}
-        before = self.snapshot()
-        bad = {**document, "proposals": [document["proposals"][0], {**document["proposals"][1], "line_end": 900}]}
-        with self.assertRaises(workflow.WorkflowError):
-            skills_catalog.record_review_proposals(self.db, item, build, "claude", bad)
-        self.assertEqual(self.snapshot(), before)
-        state = skills_catalog.record_review_proposals(self.db, item, build, "claude", document)
-        notes = [note["id"] for note in state["notes"] if note["kind"] == "proposal"]
-        with self.assertRaisesRegex(workflow.WorkflowError, "wait"):
-            skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")
-        self.db.execute("UPDATE build SET status='done' WHERE id=?", (build,))
-        forged = add_note(self.db, item, "proposal", json.dumps(document["proposals"][0]))
-        state = workflow.item_state(self.db, item)
-        with self.assertRaises(workflow.WorkflowError):
-            skills_catalog.apply_proposals(self.db, item, [forged], expected_revision=state["revision"], who="operator")
-        result = skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")
-        self.assertEqual(len(result["builds"]), 1)
-        self.assertEqual(result["builds"][0]["scope"], "skill-apply")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM build").fetchone()[0], 2)
-        self.assertEqual(self.git("status", "--porcelain"), before_git)
-        with self.assertRaises(workflow.StaleItem):
-            skills_catalog.apply_proposals(self.db, item, notes, expected_revision=state["revision"], who="operator")
-
-    def test_unknown_authorship_and_changed_skill_refuse_before_queue(self):
-        self.skill.write_text(self.skill.read_text() + "Changed\n")
-        before = self.snapshot()
-        with self.assertRaisesRegex(workflow.WorkflowError, "commit"):
-            skills_catalog.request(self.db, "sd-test", "promote", path_name="build", root=self.repo, home=self.root, who="operator")
-        self.assertEqual(before, self.snapshot())
-        self.git("add", "."); self.git("commit", "-m", "Unattributed")
-        with self.assertRaisesRegex(workflow.WorkflowError, "Authored-with"):
-            skills_catalog.request(self.db, "sd-test", "review", root=self.repo, home=self.root, who="operator")
-        self.assertEqual(before, self.snapshot())
-
-    def test_multi_author_review_excludes_every_vendor(self):
-        self.skill.write_text(self.skill.read_text() + "Example\n")
-        self.git("add", "."); self.git("commit", "-m", "Several authors\n\nAuthored-with: codex/openai\nAuthored-with: claude/anthropic")
-        state = skills_catalog.request(self.db, "sd-test", "review", root=self.repo, home=self.root, who="operator")
-        source = json.loads(state["item"]["fields"])["skill_review"]
-        self.assertEqual(source["latest_author_vendors"], ["anthropic", "openai"])
-        self.assertIsNone(source["latest_author_vendor"])
 
     def test_report_replay_attention_and_acknowledgement(self):
         log = self.root / "job.log"; log.write_text("Earlier\nSD_REPORT_ATTENTION: Check a stale reference\n")

@@ -134,7 +134,7 @@
           : `No open report from ${doc.jobs.join(', ')}. All lists the ${plural(doc.rows.length, 'acknowledged report')}.`),
         `${plural(doc.rows.filter(r => r.status !== 'done').length, 'open report')} · ${doc.jobs.length} jobs`];
     },
-    // pack sd:8050: a vote row; its act is Edit (pack sd:8058). The tally groups the directors by answer (sd_db.votes.parse_votes); a cell
+    // pack sd:8050: a vote row; its act is Edit (pack sd:8058). The tally groups the directors by answer (the hoa plugin's hoa_votes.parse_votes); a cell
     // it could not read shows as written.
     votes: (doc, rows) => {
       const glyph = r => r.state === 'open' ? 'queued' : 'ok';

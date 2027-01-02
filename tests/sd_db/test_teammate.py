@@ -23,7 +23,6 @@ from sd_db import (
     retention,
     runner,
     ship,
-    skills_catalog,
     teammate,
     today,
     workflow,
@@ -579,6 +578,14 @@ class Ownership(Case):
         sent, _ = self.held(status="ready_to_send", branch="feat/x")
         self.assertNotIn(sent, [row["id"] for row in runner.delivery_candidates(self.db)])
 
+    def test_a_skill_review_is_not_delivered_and_a_promotion_is(self):
+        """A review writes no commit, so its task is left out (sd:7004)."""
+        review, promotion = (create_item(self.db, kind="task", title=action, repo=A, status="ready_to_send", branch=f"feat/{action}",
+                                         source="skill-request", external_id=action, fields={"skill_review": {"action": action}})
+                             for action in ("review", "promote"))
+        found = [row["id"] for row in runner.delivery_candidates(self.db)]
+        self.assertEqual((review in found, promotion in found), (False, True))
+
     def test_unscheduled_and_the_report_clean_skip_a_teammates_item(self):
         item, _ = self.held()
         self.assertNotIn(item, [row["id"] for row in today.unscheduled(self.db)])
@@ -624,14 +631,6 @@ class Ownership(Case):
         status = {row["id"]: row["status"] for row in self.db.execute(
             "SELECT id, status FROM item WHERE id IN (?, ?, ?)", (teamed, running, free))}
         self.assertEqual(status, {teamed: "planning", running: "planning", free: "done"})
-
-    def test_a_skill_review_a_teammate_holds_takes_no_proposals(self):
-        review = create_item(self.db, kind="task", title="Review a skill", repo=A, status="ready",
-                             source="skill-request", fields={"skill_review": {"action": "review", "review_result": "x"}})
-        self.start([self.item(status="ready"), review])  # a member: the lead's item has the run's row
-        revision = workflow.item_state(self.db, review)["revision"]
-        with self.assertRaisesRegex(workflow.WorkflowError, "wait for the reviewer"):
-            skills_catalog.apply_proposals(self.db, review, [1], expected_revision=revision, who="operator")
 
     def test_the_lane_keeps_a_teammates_worktree(self):
         item, _ = self.held()

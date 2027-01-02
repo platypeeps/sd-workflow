@@ -42,8 +42,8 @@ KIND_REQUIRED = ("fields", "initial-status")
 RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep", "refresh", "display"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
 #: never deletes them. build.* is the build runner's; issues.categories is Tickets' list, a built-in
-#: plugin's (sd:16363); `sd skill intake` reads and writes skills.intake_repos, with the Skills plugin
-#: on or off (sd:16356); an area's keys are its plugin's to declare (sd:16355).
+#: plugin's (sd:16363); `sd skill intake` reads and writes skills.intake_repos, which a removed
+#: Skills plugin leaves (sd:16812); an area's keys are its plugin's to declare (sd:16355).
 CORE_SETTINGS = frozenset({"build.auto_pickup", "build.paused_repos", "issues.categories", "skills.intake_repos"})
 # Eight letters fit `research`, whose plugin keeps its URLs (sd:15114).
 PREFIX_PATTERN = re.compile(r"^[a-z]{2,8}$")

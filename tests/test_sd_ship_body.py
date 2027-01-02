@@ -1260,7 +1260,7 @@ class AttributionTests(unittest.TestCase):
 
     def test_a_person_a_quote_or_prose_is_not_refused(self) -> None:
         body = ("Co-Authored-By: Example Person <person@example.test>\n"
-                # The pack's own authorship record, read by skills_catalog._authorship.
+                # The pack's own authorship record, read by the skills plugin's catalog.
                 "Authored-with: codex/openai\n"
                 "The rule bans Co-Authored-By: Claude lines.\n```\nCo-Authored-By: Claude <noreply@anthropic.com>\n```\n")
         self.assertIsNone(sd_ship_body.refuse_attribution(body, [("b" * 40, body)]))

@@ -190,27 +190,35 @@ A name with a leading underscore is private.
 | `sd_dashboard.v2` | `github_routes`, `sessions` |
 | `sd_dashboard.v2.github_routes` | `read_contributions` |
 | `sd_dashboard.v2.pages` | `Action`, `Api`, `Area`, `Page`, `Setting`, `Upload`, `attention`, `place_views` |
-| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `database`, `hub`, `operations`, `paths`, `projection`, `records`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
+| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `database`, `hub`, `operations`, `pack`, `paths`, `projection`, `reads`, `records`, `registry`, `repos`, `runner`, `runner_exec`, `workflow`, `writes`, `writing` |
 | `sd_db.channels` | `drop_url`, `outbound`, `record_url` |
 | `sd_db.config` | `SecretError`, `obsidian_vault`, `read_env`, `secret`, `setting` |
 | `sd_db.database` | `default_path`, `refuse_hub_only`, `transaction` |
 | `sd_db.errors` | `SdDbError` |
 | `sd_db.hub` | `configured` |
 | `sd_db.operations` | `LaunchdBackend`, `job_state` |
+| `sd_db.pack` | `receipt_path` |
 | `sd_db.paths` | `expand` |
 | `sd_db.plugin_state` | `drop_plugin_rows`, `plugin_rows` |
 | `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
 | `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
+| `sd_db.reads` | `skill_use_days` |
 | `sd_db.records` | `MissingItem`, `edit_row`, `get_row`, `list_rows`, `rules_for` |
+| `sd_db.registry` | `read` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
+| `sd_db.runner` | `OWNING`, `enqueue`, `queue_state` |
 | `sd_db.runner_exec` | `open_output` |
+| `sd_db.sources.frontmatter` | `split` |
 | `sd_db.sources.vault` | `SOURCE` |
 | `sd_db.untrusted` | `RULE`, `wrap` |
 | `sd_db.workflow` | `AREAS`, `MissingItem`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
-| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `record_state`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
+| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `create_item`, `now`, `read_settings`, `record_state`, `resolve_note`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
 | `sd_db.writing` | `mirror_texts`, `piece_out`, `piece_parked` |
-| `sd_fleet` | `agents_placeholder`, `owner_slug` |
-| `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `GroupTimeout`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root`, `run_group` |
+| `sd_fleet` | `agents_placeholder`, `owner_slug`, `replace_whole` |
+| `sd_handoff_rows` | `RowsRefusal`, `connect`, `library` |
+| `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `GroupTimeout`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root`, `outside_text`, `parse_frontmatter`, `parse_in_directory`, `registered_base`, `repo_root`, `repo_row`, `run_group`, `without_fsmonitor` |
+| `sd_notes` | `ITEM_HELP`, `item_id` |
+| `sd_work` | `WorkRefusal` |
 | `sd_workflow_files` | `yaml_uncommented` |
 
 ## Interface versions
@@ -226,6 +234,7 @@ A manifest's `interface` names the version the plugin was written for, and the p
 An installed plugin can fall out of range when the pack moves. Only its pages stop, and its view in Settings, under Plugins, says why; the other plugins go on.
 
 The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
+So the move of `sd skill` and `sd votes` to plugins (sd:16812) left it at 2: no name in the import table went.
 Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
 
 - An old form that still works beside its replacement: raise `INTERFACE`. A plugin on the old version warns.
