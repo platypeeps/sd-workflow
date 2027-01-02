@@ -172,7 +172,8 @@ class DraftSection(unittest.TestCase):
         for above, pad in (("1. item\ncontinued\n2. ", 3), ("- item\ncontinued\n2. ", 3),
                            ("- a\n  - b\ncontinued\n2. ", 3), ("1. item\n\n   text\ncontinued\n2. ", 3),
                            ("1. item\n   ```\n   code\n   ```\n   text\ncontinued\n2. ", 3),
-                           ("- a\n  - b\n  2. ", 5), ("1. item\ncontinued\n   ", 3), ("<!-- note -->\n2. ", 3)):
+                           ("- a\n  - b\n  2. ", 5), ("1. item\ncontinued\n   ", 3), ("<!-- note -->\n2. ", 3),
+                           ("1. item\n<https://example.test>\n2. ", 3), ("1. item\n<em>more</em>\n2. ", 3)):
             example = f"{above}```md\n{' ' * pad}## Draft\n{' ' * pad}secret\n"
             with self.subTest(above=above):
                 self.assertIsNone(draft_section(example + " " * pad + "```\n"), "the example is no draft")
@@ -185,3 +186,50 @@ class DraftSection(unittest.TestCase):
                       "1. ***\ntext\n2. more", "1.\ntext\n2. more", "1.     code\ntext\n2. more"):
             with self.subTest(above=above):
                 self.assertIsNone(draft_section(above + "\n   ```md\n## Draft\nsecret\n   ```\n"))
+
+    def test_an_html_block_hides_its_lines(self):
+        """sd:16864: a list in a comment read as the document's, and so did a heading in it."""
+        for block in ("<!-- a\n- item\n-->\n  ```md\n## Draft\nsecret\n  ```\n", "<!--\n\n## Draft\nsecret\n-->\n",
+                      "<div>\n## Draft\nsecret\n</div>\n", "<pre>\n\n## Draft\nsecret\n</pre>\n",
+                      '<img src="x">\n## Draft\nsecret\n', "</span>\n<!--\n\n```md\n-->\n## Draft\nsecret\n```\n",
+                      "<\u212a>\n```md\n\n## Draft\nsecret\n```\n"):  # the Kelvin sign is no ASCII letter
+            with self.subTest(block=block):
+                self.assertIsNone(draft_section(block), "the lines in the block are no draft")
+                self.assertEqual(draft_section(block + "\n## Draft\n\nThe prose."), "\nThe prose.")
+
+    def test_a_lower_case_cdata_line_opens_no_html_block(self):
+        """sd:16864 review: it read as a block that took the fence below it, so the fenced notes got out."""
+        for line in ("<![cdata[", "<![CData["):
+            with self.subTest(line=line):
+                example = f"{line}\n```md\n]]>\n\n## Draft\nsecret\n```\n\n    ```\n"
+                self.assertIsNone(draft_section(example), "the example is no draft")
+                built = self.build(example + "\n## Draft\n\nThe prose.")
+                self.assertIn("The prose.", built["html"])
+                self.assertNotIn("secret", built["html"])
+        self.assertEqual(draft_section("<![CDATA[\n```md\n]]>\n## Draft\nThe prose."), "The prose.")
+
+    def test_a_lone_self_closed_pre_tag_gives_no_draft(self):
+        """sd:16864 review: text by CommonMark 4.6, a block to its parsers, and each wrong guess let notes out."""
+        for tag in ("<pre/>", "<script/>", "<STYLE/>", "<textarea/>", "- <pre/>"):
+            for notes in ("## Draft\nsecret\n", "```md\n\n## Draft\nsecret\n```\n\n    ```\n"):
+                with self.subTest(tag=tag, notes=notes), self.assertRaisesRegex(WorkflowError, "nonempty Draft section"):
+                    self.build(f"{tag}\n{notes}\n## Draft\n\nThe prose.")
+        for tag in ("text\n<pre/>", "</pre>", "<pre-x/>"):
+            with self.subTest(tag=tag):
+                self.assertEqual(draft_section(f"{tag}\n\n## Draft\nThe prose."), "The prose.")
+
+    def test_a_lone_tag_below_a_quote_gives_no_draft(self):
+        """sd:16864: the tag is the quote's text or opens a block, and each wrong guess let notes out."""
+        for quote in ("> text", "> text\n>     more", "> text\n    more", "> ---", "> ```md", "> # Title", ">", "- > text"):
+            for notes in ("## Draft\nsecret\n", "```md\n\n## Draft\nsecret\n```\n"):
+                with self.subTest(quote=quote, notes=notes):
+                    self.assertIsNone(draft_section(f"{quote}\n<span>\n{notes}\n## Draft\n\nThe prose."))
+        self.assertEqual(draft_section("> text\n\n<span>\n\n## Draft\nThe prose."), "The prose.")
+
+    def test_an_html_block_below_an_item_ends_it(self):
+        """sd:16864: it read as the item's text, so the fence below it was the item's and notes got out."""
+        for block in ("<!-- private\n-->", "<div>", "</div>", "<hr/>", "<PRE></PRE>", "<!DOCTYPE html>", "<?php ?>"):
+            example = f"- item\n{block}\n  ```md\n## Draft\nsecret\n  ```\n"
+            with self.subTest(block=block):
+                self.assertIsNone(draft_section(example), "the example is no draft")
+                self.assertEqual(draft_section(example + "\n## Draft\n\nThe prose."), "\nThe prose.")
