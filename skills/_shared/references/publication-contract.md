@@ -436,7 +436,8 @@ Draining is six steps per request, and the order matters:
    -- the Markdown as it stood when the request was queued, and what step 3
    mirrors -- the paths its source and rendered page sit at, its
    `source_url`, the GitHub URL of the source read from the repository's
-   `origin` or `null` where origin names no GitHub repository, its
+   `origin` or `null` where origin names no GitHub repository and on every
+   team page, whose readers may not open a private repository, its
    container, the page or file to update, the revision the render was made
    from, the `item` its entry names if any, and its `fingerprint`, which
    step 6 hands back. A Notion request
@@ -567,8 +568,8 @@ Draining is six steps per request, and the order matters:
    newline into a `<br />`; write the lines as they stand and
    do not re-wrap them.
 
-   **The pointer line links `source_url`, verbatim.** Where it is `null` or
-   absent, the pointer names the `source` path. Never compose a GitHub URL
+   **The pointer line links `source_url`, verbatim.** Where it is `null`, as
+   on every team page, or absent, the pointer names the `source` path. Never compose a GitHub URL
    from the repository name, a remembered owner or a template: the render
    read the owner from `origin`, and a drain that composed its own pointed
    a moved repository's pages at the wrong owner for six days. A
