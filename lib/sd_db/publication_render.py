@@ -150,7 +150,7 @@ _BLOCK = re.compile(r" {0,3}(?:#{1,6} |>)")
 #: What opens an HTML block that may end a paragraph, and what closes it (CommonMark 4.6, types 1 to 6).
 #: Any closing tag of the fifth line ends its block: the standard says it need not match the opening one.
 _HTML = [(re.compile(r" {0,3}<" + start, re.I | re.A), re.compile(end, re.I | re.A)) for start, end in (
-    (r"!--", r".*-->.*"), (r"\?", r".*\?>.*"), (r"![a-z]", r".*>.*"), (r"!\[CDATA\[", r".*\]\]>.*"),
+    (r"!--", r".*-->.*"), (r"\?", r".*\?>.*"), (r"![a-z]", r".*>.*"), (r"!\[(?-i:CDATA)\[", r".*\]\]>.*"),
     (r"(?:pre|script|style|textarea)[ >]", r".*</(?:pre|script|style|textarea)>.*"),
     (r"/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|"
      r"dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|"
@@ -159,6 +159,8 @@ _HTML = [(re.compile(r" {0,3}<" + start, re.I | re.A), re.compile(end, re.I | re
 #: A whole tag alone on its line: type 7, which opens a block below no paragraph and closes at a blank line.
 _TAG = re.compile(r" {0,3}<(?:/[a-z][a-z0-9-]* *|[a-z][a-z0-9-]*(?: +[a-z_:][a-z0-9_.:-]*"
                   r"(?: *= *(?:[^ \"'=<>`]+|'[^']*'|\"[^\"]*\"))?)* */?)> *", re.I | re.A)
+#: `<pre/>`: text by the standard, but parsers open a block there.
+_UNSURE = re.compile(r" {0,3}<(?:pre|script|style|textarea)/", re.I | re.A)
 
 
 def draft_section(document: str) -> str | None:
@@ -171,7 +173,7 @@ def draft_section(document: str) -> str | None:
     item continues the item's open paragraph, so a numbered line below it does open an item (sd:16810).
     The gates and the publication read this one; `pages/lib/draft.py` in the writing pack holds the rule.
     shortcut: an unindented line that continues a quote's paragraph ends it here, and a lone tag below a
-    quote gives None; use a CommonMark parser if a piece needs either.
+    quote or a lone `<pre/>` gives None; use a CommonMark parser if a piece needs either.
     """
     text, end = document.replace("\r\n", "\n"), 0
     closing = None  # what closes the open fence or HTML block, which stands in the innermost open item
@@ -204,8 +206,8 @@ def draft_section(document: str) -> str | None:
             closing = _fence_closer(rest)
             html = next((closer for opener, closer in _HTML if opener.match(rest)), None)
             if not html and not para and _TAG.fullmatch(rest):
-                if quote:
-                    return None  # text of the quote or a block: refuse the piece, as a wrong guess lets notes out
+                if quote or _UNSURE.match(rest):
+                    return None  # text or a block: refuse the piece, as a wrong guess lets notes out
                 html = _HTML[-1][1]
             rule = closing or html or _RULE.fullmatch(rest)
             marker = None if rule else _MARKER.match(rest)

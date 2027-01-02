@@ -197,6 +197,27 @@ class DraftSection(unittest.TestCase):
                 self.assertIsNone(draft_section(block), "the lines in the block are no draft")
                 self.assertEqual(draft_section(block + "\n## Draft\n\nThe prose."), "\nThe prose.")
 
+    def test_a_lower_case_cdata_line_opens_no_html_block(self):
+        """sd:16864 review: it read as a block that took the fence below it, so the fenced notes got out."""
+        for line in ("<![cdata[", "<![CData["):
+            with self.subTest(line=line):
+                example = f"{line}\n```md\n]]>\n\n## Draft\nsecret\n```\n\n    ```\n"
+                self.assertIsNone(draft_section(example), "the example is no draft")
+                built = self.build(example + "\n## Draft\n\nThe prose.")
+                self.assertIn("The prose.", built["html"])
+                self.assertNotIn("secret", built["html"])
+        self.assertEqual(draft_section("<![CDATA[\n```md\n]]>\n## Draft\nThe prose."), "The prose.")
+
+    def test_a_lone_self_closed_pre_tag_gives_no_draft(self):
+        """sd:16864 review: text by CommonMark 4.6, a block to its parsers, and each wrong guess let notes out."""
+        for tag in ("<pre/>", "<script/>", "<STYLE/>", "<textarea/>", "- <pre/>"):
+            for notes in ("## Draft\nsecret\n", "```md\n\n## Draft\nsecret\n```\n\n    ```\n"):
+                with self.subTest(tag=tag, notes=notes), self.assertRaisesRegex(WorkflowError, "nonempty Draft section"):
+                    self.build(f"{tag}\n{notes}\n## Draft\n\nThe prose.")
+        for tag in ("text\n<pre/>", "</pre>", "<pre-x/>"):
+            with self.subTest(tag=tag):
+                self.assertEqual(draft_section(f"{tag}\n\n## Draft\nThe prose."), "The prose.")
+
     def test_a_lone_tag_below_a_quote_gives_no_draft(self):
         """sd:16864: the tag is the quote's text or opens a block, and each wrong guess let notes out."""
         for quote in ("> text", "> text\n>     more", "> text\n    more", "> ---", "> ```md", "> # Title", ">", "- > text"):
