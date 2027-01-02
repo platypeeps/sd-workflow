@@ -103,6 +103,27 @@ class DraftSection(unittest.TestCase):
             with self.subTest(text=missing), self.assertRaisesRegex(WorkflowError, "nonempty Draft section"):
                 self.build(missing)
 
+    def test_only_spaces_and_tabs_close_a_fence_or_make_a_blank_line(self):
+        """sd:16842: a no-break space was stripped, so a code line read as the closing fence and notes got out."""
+        for space in ("\u00a0", "\u2003", "\u3000", "\x0c", "\x1f"):
+            for example in (f"```md\n```{space}\n## Draft\nsecret\n```\n",
+                            f"Text\n{space}\n2. more\n   ```md\n## Draft\nsecret\n   ```\n"):
+                with self.subTest(space=space, example=example):
+                    self.assertIsNone(draft_section(example), "the example is no draft")
+                    self.assertEqual(draft_section(example + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        self.assertEqual(draft_section("```md\nx\n``` \t\n## Draft\nThe prose."), "The prose.")
+
+    def test_only_spaces_and_tabs_may_follow_the_heading(self):
+        """sd:16842: a no-break space after `## Draft` was stripped, so a notes line read as the heading."""
+        for space in ("\u00a0", "\u2003", "\u3000", "\x0c", "\x1f"):
+            notes = f"## Draft{space}\nsecret\n"
+            with self.subTest(space=space):
+                self.assertIsNone(draft_section(notes), "the notes line is no draft heading")
+                self.assertEqual(draft_section(notes + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        for heading in ("## Draft", "## Draft  ", "## Draft\t", "## Draft \t ", "## Draft\r"):
+            with self.subTest(heading=heading):
+                self.assertEqual(draft_section(f"Notes.\n{heading}\nThe prose."), "The prose.")
+
     def test_a_fence_that_opens_on_a_list_marker_hides_only_its_example(self):
         for marker in ("- ", "* ", "+ ", "1. ", "10) ", "  - ", "- - ", "-\t"):
             pad = " " * len(marker.expandtabs(4))
@@ -145,3 +166,22 @@ class DraftSection(unittest.TestCase):
             with self.subTest(above=above):
                 item = f"{above}\n{' ' * pad}```md\n{' ' * pad}example\n"
                 self.assertEqual(draft_section(item + "\n## Draft\n\nThe prose."), "\nThe prose.")
+
+    def test_a_numbered_item_below_a_continued_one_hides_only_its_example(self):
+        """sd:16810: an unindented line that continues an item read as the document's text, so `2.` opened no item."""
+        for above, pad in (("1. item\ncontinued\n2. ", 3), ("- item\ncontinued\n2. ", 3),
+                           ("- a\n  - b\ncontinued\n2. ", 3), ("1. item\n\n   text\ncontinued\n2. ", 3),
+                           ("1. item\n   ```\n   code\n   ```\n   text\ncontinued\n2. ", 3),
+                           ("- a\n  - b\n  2. ", 5), ("1. item\ncontinued\n   ", 3), ("<!-- note -->\n2. ", 3)):
+            example = f"{above}```md\n{' ' * pad}## Draft\n{' ' * pad}secret\n"
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(example + " " * pad + "```\n"), "the example is no draft")
+                for end in (" " * pad + "```\n", ""):  # an item's open fence ends with the item
+                    self.assertEqual(draft_section(example + end + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        # The example's closing fence read as an opening one, so the document's next fence showed its notes.
+        self.assertIsNone(draft_section("1. item\ncontinued\n2. ```\n   x\n   ```\n```\n## Draft\nsecret\n```\n"))
+        # Here the unindented line continues no item, so `2.` is its text and the fence is the document's.
+        for above in ("1. item\n\ntext\n2. more", "1. # Title\ntext\n2. more", "1. ```\n   code\ntext\n2. more",
+                      "1. ***\ntext\n2. more", "1.\ntext\n2. more", "1.     code\ntext\n2. more"):
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(above + "\n   ```md\n## Draft\nsecret\n   ```\n"))
