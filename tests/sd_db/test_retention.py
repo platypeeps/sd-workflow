@@ -983,7 +983,7 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/build_base.py": ("lane:",),
         # A build run writes through `self.db`, which `WRITE` read past until sd:15852.
         "lib/sd_db/build_run_fix.py": ("build-round-head:", "build-cap-split:"),
-        "lib/sd_db/build_run_review.py": ("build-rulings-applied:", "build-run-ruled:", "ship-adjudication:", "review:"),
+        "lib/sd_db/build_run_review.py": ("build-rulings-applied:", "build-run-ruled:", "build-run-filed:", "ship-adjudication:", "review:"),
         # `store_reading` writes every `contribution:` row for `contributions._save` (sd:15852).
         "lib/sd_db/contribution_sync.py": ("contribution-refresh-queue", "contribution:"),
         "lib/sd_db/jira_moves.py": ("jira-moves",),

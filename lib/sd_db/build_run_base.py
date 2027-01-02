@@ -219,6 +219,7 @@ Rules:
 - An item that needs the operator: record it with `sd task note N $'<question>\\nOption: <a> (Recommended)\\nOption: <b>'
   --kind question` and skip it. Offer `Option: Park it` where an answer may keep it out of the build queue:
   that answer parks it, so auto-pickup does not build it again (sd:15300).
+- You have no connected services (Slack, mail, Jira, any MCP server): for an item that needs one, record a question and skip it.
 - An item that needs no change, as {base} already does what it asks or its premise is wrong: make no commit
   for it, and give it one line of its own in your report, `No change needed: sd:N - <reason>`. A run with no
   commit then ends each such item done with that reason, not blocked (sd:16345).
@@ -302,6 +303,8 @@ The blockers:
 """
 #: The checkpoint key prefix of a blocker a REJECT or FILE ruling cleared, by run, head and number.
 RULED = "build-run-ruled:"
+#: The checkpoint key prefix of a blocker filed as a follow-up item, by build and item (sd:16832).
+FILED = "build-run-filed:"
 # `sd-review`'s REPEAT_NOTE and RULED_NOTE: the end of a repeat's summary that it held back as advisory.
 HELD_NOTES = ("[downgraded: repeats a rebutted finding, no evidence cited]",
               "[downgraded: repeats a blocker a build ruling rejected]")

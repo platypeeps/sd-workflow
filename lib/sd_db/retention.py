@@ -292,6 +292,7 @@ KEPT_CHECKPOINTS = {
     "build-round-head:": "`build_queue.repeated_round` reads each round's row since its run began",
     "build-rulings-applied:": "`rulings_applied` reads every mark of its build",
     "build-run-ruled:": "one row per ruled blocker; `ruled` and `settled` read each of the run's head",
+    "build-run-filed:": "one row per blocker filed as an item; `filed_as` reads each of the build",
     "build-cap-split:": "one row per capped run; `build_run_dispatch.split_capped` reads the unresolved one",
 }
 
