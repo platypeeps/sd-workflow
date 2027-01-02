@@ -991,14 +991,14 @@ class ReviewSteps:
             # not deliver around them (sd:10913).
             if self.rulings_applied():
                 return None
-            return self.finish("blocked", f"the ruling round wrote no rulings file at {head[:12]}, so its "
-                                          f"blockers stand unruled: {' '.join(self.summary(self.round_blockers()).split())}")
+            return self.finish("blocked", f"the ruling round wrote no rulings file at {head[:12]}, so its blockers stand "
+                               f"unruled: {' '.join(self.summary(self.round_blockers()).split()) or self.rounds_lost()}")
         blockers = self.round_blockers()
         # A round-cap answer rules every blocker (round 2 of pack sd:13825): an `ask` there is no copy of it.
         capped = (self.fresh()["review_round"] or 0) == 0
         found, unread = self.read_rulings(len(blockers), capped)
         if not blockers:  # a ruling round follows a blocking round: none that read is a round file lost
-            unread = "the round's blockers did not read"
+            unread = self.rounds_lost()
         if unread:
             # Fail closed (sd:10914): apply no ruling and write no mark, so a later walk reads the same file and
             # ends the same way; the review after it may omit the unruled blocker and the lane reuses its pass.

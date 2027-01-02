@@ -302,6 +302,8 @@ Gates and reviews:
   trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
   A build files one finding once: its repeat, with the evidence a review first gave, goes on the item while that is open,
   however many rounds carried it (sd:16832, sd:16867), in the Retry after the cap question too (sd:16865).
+  That Retry reads the saved blockers before its builder starts. When they do not read, it ends blocked there and names
+  the file and the error: Retry once the disk answers (sd:16946).
 - A cleared review's gate that failed only in unittest tests reruns those tests once, alone.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.
