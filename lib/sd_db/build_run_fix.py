@@ -31,7 +31,7 @@ from .build_run_base import (
     Lost,
 )
 from .build_run_dispatch import CAP_SPLIT, _ship_body, log_dir
-from .build_run_judge import Unread
+from .build_run_judge import CARRIED_ROW, Unread
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -59,9 +59,11 @@ class FixSteps:
         # The head these blockers were found at, for the ruling round's rulings: a run a usage limit
         # resumes has another id, so its own review file is no record of it (sd:10286).
         record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.row['build']}", body=head)
-        # Whole, as the fix reads them: the lead's note is cut at FINDING_MAX (review of build/sd-1557).
+        # Whole, as the fix reads them: the lead's note is cut at FINDING_MAX (review of build/sd-1557). A carried
+        # one with the blocker it was: a Retry past the cap finds no report of this run (sd:16865).
         part = self.round_file.with_name(f".{self.round_file.name}.{os.getpid()}.part")
-        part.write_text(json.dumps(blockers))
+        part.write_text(json.dumps([{**row, CARRIED_ROW: was} if (was := self.carried_from(row)) else row
+                                    for row in blockers]))
         os.replace(part, self.round_file)
         # Once per child that blocked: a fault after this write re-walks the held review, which is the same review.
         child = (self.last or {}).get("pid")
