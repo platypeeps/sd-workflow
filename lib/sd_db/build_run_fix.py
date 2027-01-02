@@ -46,8 +46,10 @@ CAP_LINE = 300
 class FixSteps:
     """`Supervisor`'s fix steps: the fix rounds, the ruling round, and the fix rounds an enqueue refusal starts."""
 
-    #: The bulk root's copy of the round file once `archived_round` read it; None before.
-    _archived_round: str | None = None
+    #: The bulk root's copy of the round file once `archived_round` read it, and why it did not read; None before.
+    _archived_round: tuple[str, str] | None = None
+    #: The file the last `round_blockers` could not read and why; "" for one that read or is absent (sd:16946).
+    round_unread: str = ""
 
     if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Any:
@@ -275,16 +277,19 @@ class FixSteps:
             row.get("line") == "-" and row.get("path") != "enqueue check" for row in self.round_blockers())
 
     def round_blockers(self) -> list[dict]:
-        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file.
+        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file,
+        which `round_unread` then names.
 
         Where this run writes them, else the copy `archive` moved under the bulk root once the blocked run was
         released: the Retry after the round cap rules them, and found none (sd:13886). Every later round
         writes the local file, so the bulk copy is read only while no newer one exists."""
+        self.round_unread = ""
         try:
             text = self.round_file.read_text()
         except FileNotFoundError:
-            text = self.archived_round()
-        except OSError:
+            text, self.round_unread = self.archived_round()
+        except OSError as error:
+            self.round_unread = f"{self.round_file}: {error.strerror or error}"
             return []
         try:
             rows = json.loads(text)
@@ -292,27 +297,38 @@ class FixSteps:
             return []
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
-    def archived_round(self) -> str:
-        """The bulk root's copy of the round file, "" for none; read once per supervisor, on a daemon thread
-        waited on `BULK_READ_SECONDS` at most: the bulk root may be a network mount that hangs, and an
-        unanswered read reads as no blocker, so the ruling round ends blocked rather than stalls (sd:13886)."""
+    def rounds_lost(self) -> str:
+        """Why the last `round_blockers` gave a ruling round nothing to rule: the file and its error, or the plain
+        wording for one that is absent or holds no blocker (sd:16946)."""
+        return "the round's blockers did not read" + (
+            f": {self.round_unread}; Retry once the disk answers" if self.round_unread else "")
+
+    def archived_round(self) -> tuple[str, str]:
+        """The bulk root's copy of the round file, "" for none, and why it did not read, "" for an absent one; read
+        once per supervisor, on a daemon thread waited on `BULK_READ_SECONDS` at most: the bulk root may be a
+        network mount that hangs, and an unanswered read reads as no blocker, so the ruling round ends blocked
+        rather than stalls (sd:13886)."""
         if self._archived_round is not None:
             return self._archived_round
         bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN, self.env)
         moved = log_dir(Path(bulk).expanduser(), self.row["repo"]) / self.round_file.name if bulk else None
-        found: list[str] = []
+        found: list[tuple[str, str]] = []
 
         def read(path: Path) -> None:
             try:
-                found.append(path.read_text())
-            except OSError:
-                pass
+                found.append((path.read_text(), ""))
+            except FileNotFoundError:
+                found.append(("", ""))
+            except (OSError, ValueError) as error:
+                found.append(("", f"{path}: {getattr(error, 'strerror', None) or error}"))
 
-        if moved is not None and moved != self.round_file:
+        if moved is None or moved == self.round_file:
+            self._archived_round = "", ""
+        else:
             reader = threading.Thread(target=read, args=(moved,), name="sd-round-file-read", daemon=True)
             reader.start()
             reader.join(BULK_READ_SECONDS)
-        self._archived_round = found[0] if found else ""
+            self._archived_round = found[0] if found else ("", f"{moved}: no answer in {BULK_READ_SECONDS:g} s")
         return self._archived_round
 
     def resume_fix(self) -> str | dict:

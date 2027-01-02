@@ -10,6 +10,7 @@ refuse fails here too.
 """
 import contextlib
 import dataclasses
+import errno
 import functools
 import hashlib
 import importlib
@@ -9800,6 +9801,75 @@ class ItemCap(Case):
             elapsed = time.monotonic() - started
         self.assertLess(elapsed, 2, "the read waited on the hung mount")
         self.assertEqual(len(reads), 1, "the hung mount was asked again")
+
+    def unread_archive(self, read, why, seconds=20):
+        """A ruling round whose round file sits under the bulk root, where `read` answers for the disk: it ends
+        blocked for `why` with no builder started, and a Retry with the disk back rules as usual (sd:16946)."""
+        self.answered(self.MIXED, [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        local, bulk = self.supervisor().round_file, self.root / "archive"
+        moved = build_run.log_dir(bulk, self.bundle["repo"]) / local.name
+        moved.parent.mkdir(parents=True)
+        local.rename(moved)
+        config = self.root / "config" / "sd-ai-command-pack"
+        config.mkdir(parents=True)
+        (config / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        self.env["XDG_CONFIG_HOME"] = str(config.parent)
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        builders, real = len(self.calls("claude")), Path.read_text
+        with mock.patch.object(Path, "read_text", lambda path, *args, **kwargs: (
+                read() if path == moved else real(path, *args, **kwargs))), \
+                patch_family(build_run, "BULK_READ_SECONDS", seconds):
+            ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), builders, "a builder ran on blockers that did not read")
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"the round's blockers did not read: {moved}: {why}; Retry once the disk answers",
+                      self.latest()["detail"])
+        self.release()
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued", self.latest()["detail"])
+
+    def test_a_ruling_round_whose_archived_blockers_raise_starts_no_builder(self):
+        """sd:16946: the read's error was dropped, so the builder worked 45 minutes before the run ended
+        blocked with no cause."""
+        def read():
+            raise OSError(errno.EINTR, "Interrupted system call")
+
+        self.unread_archive(read, "Interrupted system call")
+
+    def test_a_ruling_round_whose_archived_blockers_do_not_answer_starts_no_builder(self):
+        """sd:16946: a hung disk read as no blocker, with no cause named."""
+        hung = threading.Event()
+        self.addCleanup(hung.set)
+
+        def read():
+            hung.wait(30)
+            return "[]"
+
+        self.unread_archive(read, "no answer in 0.2 s", seconds=0.2)
+
+    def test_a_ruling_round_whose_blockers_are_gone_keeps_its_wording(self):
+        """sd:16946: an absent round file names no disk to wait for, and starts no builder either."""
+        self.answered(self.BOTH, [])
+        self.supervisor().round_file.unlink()
+        builders = len(self.calls("claude"))
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(len(self.calls("claude")), builders)
+        self.assertIn("the round's blockers did not read", self.latest()["detail"])
+        self.assertNotIn("Retry once", self.latest()["detail"])
+
+    def test_a_disk_lost_after_the_builder_ran_is_named_by_the_rulings(self):
+        """sd:16946: the blockers read before the builder and not after it, as in a supervisor started anew."""
+        self.answered(self.BOTH, [])
+        run = self.supervisor()
+        run.rulings.write_text("[]")
+        run.round_file.unlink()
+        run.round_file.mkdir()  # a read of it raises EISDIR
+        self.assertIsNotNone(run.ruled(run.head()))
+        self.assertIn(f"the round's blockers did not read: {run.round_file}: Is a directory", run.ending[1])
 
     def test_no_rulings_file_holds_every_blocker(self):
         """A ruling round that writes no file applies nothing: the run ends blocked before a review that

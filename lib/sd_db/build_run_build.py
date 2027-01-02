@@ -332,9 +332,12 @@ class BuildSteps:
             return self.finish("blocked", waits)
         if not session and (ended := self.design_check()):
             return ended
-        if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
-            # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
-            self.rulings.unlink(missing_ok=True)
+        if self.cap_ruling() and not self.will_replay("claude", "building"):
+            if not self.round_blockers():  # `ruled` would refuse its work (sd:16946)
+                return self.finish("blocked", f"{self.rounds_lost()}, so the ruling round started no builder")
+            if not session:
+                # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
+                self.rulings.unlink(missing_ok=True)
         if not session:
             # Before the brief reads them: a ruling between the two is one the brief may not carry (sd:10096).
             for item in [self.lead, *self.others]:
