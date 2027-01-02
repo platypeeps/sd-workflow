@@ -1300,7 +1300,9 @@ class Supervise(Case):
         path = self.root / "config" / "sd-ai-command-pack" / "config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text if isinstance(text, str) else json.dumps({"config": {"sd": text}}), encoding="utf-8")
-        self.env.update(XDG_CONFIG_HOME=str(self.root / "config"), HOME=str(self.root))
+        (self.root / "tmp").mkdir(exist_ok=True)
+        self.env.update(XDG_CONFIG_HOME=str(self.root / "config"), HOME=str(self.root), TMPDIR=str(self.root / "tmp"),
+                        SD_BUILD_RUN="fixture-run")
 
     def built_and_fixed(self):
         """A build, a review that refuses it, and its fix: every tool's calls."""
@@ -1347,12 +1349,37 @@ class Supervise(Case):
                              (True, True, False))
             store = str(self.root / ".local/share/sd/sd.db")
             self.assertEqual(box["filesystem"]["allowWrite"],
-                             [store, f"{store}-wal", f"{store}-shm", str(self.root / "slots"), "/example/ram"])
+                             [store, f"{store}-wal", f"{store}-shm", str(self.root / "slots"),
+                              os.path.realpath(self.root / "tmp" / f"sd-build-{self.bundle['id']}"), "/example/ram"])
             self.assertEqual(box["credentials"], {"preset": "standard",
                                                   "files": [{"path": str(self.root / "keys.sh"), "mode": "deny"}]})
             self.assertEqual(box["network"], {"allowedDomains": [], "allowLocalBinding": True},
                              "sd:16661: tests start servers on 127.0.0.1; no other host opens")
             self.assertIn("sandbox blocked", argv[argv.index("--append-system-prompt") + 1])
+
+    def test_a_sandboxed_builders_pip_and_uv_can_check_a_certificate_and_write_their_cache(self):
+        """sd:16880: both failed their certificate check in the sandbox, and neither could write its own cache. The values
+        go in `--settings`, which Claude Code puts above `env` in `~/.claude/settings.json`; the child's own environment
+        loses to that file. Off or exempt, a builder gets none."""
+        self.settings_file({"builder_sandbox": "on"})
+        caches = Path(os.path.realpath(self.root / "tmp")) / "sd-build-fixture-run"
+        env = {**self.env, "UV_CACHE_DIR": "/example/uv"}
+        argv = build_run_dispatch.sandbox_argv(env, str(self.repo))
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(settings["env"], {"PIP_USE_DEPRECATED": "legacy-certs", "UV_SYSTEM_CERTS": "false",
+                                           "PIP_CACHE_DIR": f"{caches}/pip", "UV_CACHE_DIR": f"{caches}/uv"})
+        self.assertIn(str(caches), settings["sandbox"]["filesystem"]["allowWrite"])
+        self.assertTrue(caches.is_dir(), "the sandbox on Linux opens only a path that exists")
+        for plain in ({"builder_sandbox": "off"}, {"builder_sandbox": "on", "builder_sandbox_exempt": str(self.repo)}):
+            self.settings_file(plain)
+            self.assertEqual(build_run_dispatch.sandbox_argv(env, str(self.repo)), [], plain)
+
+    def test_a_sandboxed_builders_caches_go_when_its_child_ends(self):
+        """sd:16880: a build and its fix leave no download behind, and nothing beside their own folder goes."""
+        self.settings_file({"builder_sandbox": "on"})
+        (self.root / "tmp" / "sd-build-other").mkdir()
+        self.built_and_fixed()
+        self.assertEqual([path.name for path in (self.root / "tmp").glob("sd-build-*")], ["sd-build-other"])
 
     def test_a_sandboxed_builder_on_a_satellite_may_reach_the_hub(self):
         """sd:15156: its `sd task show` and `sd task note` are network calls there."""
