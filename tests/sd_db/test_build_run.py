@@ -428,23 +428,28 @@ FAKE = textwrap.dedent('''
         # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
         recorded = mode == "blocking2_recorded" or older
         mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
-        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2"):  # sd:10286: two blockers in the changed file, the second with a newline
+        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2", "carried3", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
             # repeat2: the second alone, its original evidence cited, so a rebuttal holds it back nowhere;
             # moved2: the same file and words at another line, another defect
             # twin2: a third, the second's words and place with other evidence (night triage, sd:10286)
-            # fresh2: the second's words and place with other evidence alone; carried2: the second as a verify
-            # pass carries it, the reader's `open` evidence after the stored one (sd:16832)
+            # fresh2: the second's words and place with other evidence alone; twincut: twin2 whose two evidences
+            # share a first line and fill the cap; carried2, carried3: blocker 2 or 3 of the verified report as a
+            # verify pass carries it, the reader's `open` evidence after the stored one, cut to fit (sd:16832)
             changed = {"moved2": {"line": 5}, "fresh2": {"evidence": "other evidence"}}.get(mode, {})
             rows = ([{**second, **changed}]
-                    if mode in ("repeat2", "moved2", "fresh2", "carried2") else [raw, second, {**second, "evidence": "other evidence"}]
+                    if mode in ("repeat2", "moved2", "fresh2") else [
+                        raw, *({**second, "evidence": "the repro\\n" + word * 247} for word in ("one ", "two "))]
+                    if mode == "twincut" else [raw, second, {**second, "evidence": "other evidence"}]
                     if mode == "twin2" else [raw, second])
             findings = review.dispose([review._finding(row) for row in rows], "high")
-            if mode == "carried2":
-                answer = review.Outcome("fixture", review.FINDINGS, (), "", (), (), verdicts=(
-                    {"id": "B1", "verdict": "open", "evidence": "still fails at line 2"},))
-                findings = review.carried(findings, [answer], [])
+            if mode in ("carried2", "carried3"):
+                prior = review.prior_blockers(json.loads(Path(sys.argv[sys.argv.index("--verify-report") + 1]).read_text()))
+                answer = review.Outcome("fixture", review.FINDINGS, (), "", (), (), verdicts=tuple(
+                    {"id": f"B{at}", "verdict": "open" if mode == f"carried{at}" else "fixed",
+                     "evidence": "a reader's word on it"} for at in range(1, len(prior) + 1)))
+                findings = review.carried(prior, [answer], [])
             mode = "blocking"
         if mode == "absolute":  # pack sd:9769: a blocker spelled as an absolute path inside the checkout
             findings = review.dispose([review._finding({**raw, "path": os.path.join(work, "work.txt")})], "high")
@@ -9067,15 +9072,15 @@ class ItemCap(Case):
         self.assertEqual(len(self.follow_ups()), 2, "the FILE ruling and the finding after the fix")
         self.assertEqual(self.questions(), [])
 
-    def filed_then_capped(self, review):
-        """The ruling round files blocker 2 and its own fix lapses that ruling; the review past the cap answers
-        `review`. The follow-ups filed, each with its comments."""
+    def filed_then_capped(self, review, last="blocking2", third=()):
+        """The ruling round files blocker 2 of `last` (and rules a `third`) and its own fix lapses that ruling; the
+        review past the cap answers `review`. The follow-ups filed, each with its comments."""
         (self.plans / "trigger.txt").write_text("caller")
         self.runs_before(2)
         (self.plans / "rulings.txt").write_text(json.dumps([
             {"blocker": 1, "ruling": "fix", "reason": "a normal path"},
-            {"blocker": 2, "ruling": "file", "reason": "a rare path"}]))
-        self.plan(claude=["pass", "rule_here"], sd_review=["blocking2", review])
+            {"blocker": 2, "ruling": "file", "reason": "a rare path"}, *third]))
+        self.plan(claude=["pass", "rule_here"], sd_review=[last, review])
         ended = self.supervisor().run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(self.questions(), [])
@@ -9135,18 +9140,40 @@ class ItemCap(Case):
         supervisor.others = [second]
         self.assertNotIn(supervisor.filed_as(row), (first, second))
 
-    def test_a_carried_blocker_is_the_filed_one_however_its_evidence_was_cut(self):
-        """sd:16832: a verify pass cuts the stored evidence to make room for its readers' (`sd-review`'s `shared`)."""
+    def test_a_carried_blocker_goes_on_its_own_item_never_its_twins(self):
+        """Review of sd:16832: two blockers at one place, in the same words, whose evidence shares a first line. A
+        verify pass cuts the stored evidence, so the id it carried the blocker by names the filed one."""
+        third = {"blocker": 3, "ruling": "file", "reason": "another rare path"}
+        for review, expected in (("carried2", [2, 1]), ("carried3", [1, 2])):
+            with self.subTest(review):
+                self.setUp()
+                rows = self.filed_then_capped(review, "twincut", [third])
+                self.assertEqual([len(notes) for _item, notes in rows], expected)
+        with self.subTest("the twin no one filed"):
+            self.setUp()
+            rows = self.filed_then_capped("carried3", "twincut", [{**third, "ruling": "fix"}])
+            self.assertEqual([len(notes) for _item, notes in rows], [1, 1])
+
+    def test_a_carried_id_reads_only_in_the_report_its_review_verified(self):
+        """Review of sd:16832: an id past that report's blockers, no id, or another report names no blocker."""
         self.runs_before(2, 1)
         supervisor = self.supervisor()
-        row = {"path": "work.txt", "line": 1, "summary": "a blocker", "family": "correctness",
-               "instances": ["work.txt:1"], "evidence": "a repro " * 120}
-        carried = dict(row, prior_blocker="B1", evidence=f"{row['evidence'][:400]}\nstill open")
-        self.assertTrue(supervisor.same_finding(carried, row))
-        for change in ({"prior_blocker": None}, {"evidence": "another repro\nstill open"}, {"evidence": None},
-                       {"line": 2}, {"summary": "b"}, {"family": "security"}, {"instances": ["b.py:1"]}):
-            with self.subTest(change):
-                self.assertFalse(supervisor.same_finding({**carried, **change}, row))
+        prior = {"subject": {"head": "a" * 40}, "findings": [
+            {"disposition": "advisory"}, {"disposition": "blocking", "summary": "one"}]}
+
+        def write(**changes):
+            supervisor.out("prior").write_text(json.dumps({**prior, **changes}))
+
+        supervisor.out("prior").parent.mkdir(parents=True, exist_ok=True)
+        write()
+        supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
+            json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
+        self.assertEqual(supervisor.carried_from({"prior_blocker": "B1"}), prior["findings"][1])
+        for given in ("B2", "B0", "one", None, 1):
+            with self.subTest(given):
+                self.assertIsNone(supervisor.carried_from({"prior_blocker": given}))
+        write(scope="branch")
+        self.assertIsNone(supervisor.carried_from({"prior_blocker": "B1"}), "another report")
 
     def release(self):
         """The block holds the run until a reap reads its supervisor gone: release it as that reap does."""

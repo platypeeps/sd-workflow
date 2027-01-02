@@ -338,10 +338,7 @@ class ReviewSteps:
         elif held is not None and held["name"] == "checks":
             # A replay held at an unmanaged repo's checks: the review ran and its report sits at `head`. The
             # prior it verified decides, matched by the digest `sd-review` stamped on that report (sd:9769).
-            prior = self.kept_prior()
-            if prior is None or self.verified_digest() != hashlib.sha256(
-                    json.dumps(prior, sort_keys=True).encode()).hexdigest():
-                prior = None
+            prior = self.verified_prior()
         else:
             prior = self.prior_review(head)
         verify = ["--verify-report", str(self.out("prior")), "--base", prior["subject"]["head"]] if prior else []
@@ -364,6 +361,23 @@ class ReviewSteps:
             return None
         digest = answer.get("verification_report_digest") if isinstance(answer, dict) else None
         return digest if isinstance(digest, str) else None
+
+    def verified_prior(self) -> dict | None:
+        """The kept prior report, when this round's review verified that very one; else None."""
+        prior = self.kept_prior()
+        return prior if prior is not None and self.verified_digest() == hashlib.sha256(
+            json.dumps(prior, sort_keys=True).encode()).hexdigest() else None
+
+    def carried_from(self, row: dict) -> dict | None:
+        """The blocker of the verified report that `sd-review` carried as `row`, by its id there (`prior_blocker`,
+        `B1` the first); None for a fresh finding or an id that names none. A carried row's evidence is no match
+        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832)."""
+        named = re.fullmatch(r"B([1-9][0-9]{0,5})", str(row.get("prior_blocker")))
+        prior = self.verified_prior() if named else None
+        if named is None or prior is None or not isinstance(prior.get("findings"), list):
+            return None
+        blockers = [old for old in prior["findings"] if isinstance(old, dict) and old.get("disposition") == "blocking"]
+        return blockers[int(named[1]) - 1] if int(named[1]) <= len(blockers) else None
 
     def kept_prior(self) -> dict | None:
         """The prior report `prior_review` kept for this round's verification; None when it does not read."""
@@ -853,29 +867,19 @@ class ReviewSteps:
 
     def filed_as(self, row: dict, cited: int | None = None) -> int:
         """The item blocker `row` is filed as, in the caller's transaction: `cited`, else the open one a run of
-        this build filed the same finding as, else a new one (sd:16832). An item the build delivers is none: the
-        blocker would close with it."""
+        this build filed the same record as (`place`; for a carried one, the blocker it was, `carried_from`), else
+        a new one (sd:16832). An item the build delivers is none: the blocker would close with it."""
         key = f"{FILED}{self.row['build']}:"
-        if cited is None:
-            for item, body in self.db.execute(
-                    "SELECT item.id, state.body FROM state JOIN item ON item.id = CAST(substr(state.key, ?) AS INTEGER) "
-                    "WHERE state.kind = 'checkpoint' AND substr(state.key, 1, ?) = ? AND item.status != 'done' "
-                    "ORDER BY state.id DESC", (len(key) + 1, len(key), key)).fetchall():
-                if item not in {self.lead, *self.others} and self.same_finding(row, json.loads(body)):
-                    return item
-        filed = cited or follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
+        places = {self.place(row), self.place(self.carried_from(row) or row)}
+        found = None if cited else next((item for item, body in self.db.execute(
+            "SELECT item.id, state.body FROM state JOIN item ON item.id = CAST(substr(state.key, ?) AS INTEGER) "
+            "WHERE state.kind = 'checkpoint' AND substr(state.key, 1, ?) = ? AND item.status != 'done' "
+            "ORDER BY state.id DESC", (len(key) + 1, len(key), key)).fetchall()
+            if item not in {self.lead, *self.others} and self.place(json.loads(body)) in places), None)
+        filed = cited or found or follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
+        # A reused item's row too: the next round carries the blocker with this round's evidence.
         record_state(self.db, "checkpoint", key=f"{key}{filed}", body=row)
         return filed
-
-    def same_finding(self, row: dict, filed: dict) -> bool:
-        """Whether blocker `row` is the one recorded as `filed`: the same record (`place`), or, for one a verify pass
-        carried (`prior_blocker`), the same but for the readers' evidence after the stored one, which `sd-review`
-        cuts to fit (`shared`): its first line still starts the recorded evidence."""
-        if self.place(row) == self.place(filed):
-            return True
-        first = str(row.get("evidence") or "").strip().split("\n")[0]
-        return bool(row.get("prior_blocker") and first) and str(filed.get("evidence") or "").strip().startswith(first) \
-            and self.place(dict(row, evidence=None)) == self.place(dict(filed, evidence=None))
 
     def github(self) -> str:
         """The repository's GitHub `owner/name`, lowercased, as a rebuttal binds it; "" with no GitHub origin."""
