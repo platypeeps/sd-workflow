@@ -145,26 +145,39 @@ def _fence_closer(line: str):
 _MARKER = re.compile(r" {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?! )| )")
 _RULE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *")
-#: A line that is no paragraph text: a heading, a quote or a comment of one line.
-_BLOCK = re.compile(r" {0,3}(?:#{1,6} |>|<!--.*-->)")
+#: A line that is no paragraph text: a heading or a quote.
+_BLOCK = re.compile(r" {0,3}(?:#{1,6} |>)")
+#: What opens an HTML block that may end a paragraph, and what closes it (CommonMark 4.6, types 1 to 6).
+#: Any closing tag of the fifth line ends its block: the standard says it need not match the opening one.
+_HTML = [(re.compile(r" {0,3}<" + start, re.I | re.A), re.compile(end, re.I | re.A)) for start, end in (
+    (r"!--", r".*-->.*"), (r"\?", r".*\?>.*"), (r"![a-z]", r".*>.*"), (r"!\[CDATA\[", r".*\]\]>.*"),
+    (r"(?:pre|script|style|textarea)[ >]", r".*</(?:pre|script|style|textarea)>.*"),
+    (r"/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|"
+     r"dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|"
+     r"main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|"
+     r"thead|title|tr|track|ul)(?: |/?>)", r" *"))]
+#: A whole tag alone on its line: type 7, which opens a block below no paragraph and closes at a blank line.
+_TAG = re.compile(r" {0,3}<(?:/[a-z][a-z0-9-]* *|[a-z][a-z0-9-]*(?: +[a-z_:][a-z0-9_.:-]*"
+                  r"(?: *= *(?:[^ \"'=<>`]+|'[^']*'|\"[^\"]*\"))?)* */?)> *", re.I | re.A)
 
 
 def draft_section(document: str) -> str | None:
     """The prose below the first standalone `## Draft` line outside code, or None without one (sd:16747).
 
-    Only a fence of the document hides that line: a list item, and a fence in it, ends at a line left of its text.
-    So this tells a fence of the document from one in an item, on the marker (`- ```md`) or below it. A line that
-    opens no item leaves a fence below it the document's: a Setext underline (`-` below text), an empty item or a
-    numbered one not at 1 below text, an empty item before a blank line. A line of text left of an item continues
-    the item's open paragraph, so a numbered line below it does open an item (sd:16810).
+    Only a fence or an HTML block of the document hides that line: a list item, and a fence in it, ends at a line
+    left of its text. So this tells a fence of the document from one in an item, on the marker (`- ```md`) or below
+    it. A line that opens no item leaves a fence below it the document's: a Setext underline (`-` below text), an
+    empty item or a numbered one not at 1 below text, an empty item before a blank line. A line of text left of an
+    item continues the item's open paragraph, so a numbered line below it does open an item (sd:16810).
     The gates and the publication read this one; `pages/lib/draft.py` in the writing pack holds the rule.
-    shortcut: an unindented line that continues a quote's paragraph ends it here, and an HTML block but a comment
-    of one line is text; use a CommonMark parser if a piece needs either.
+    shortcut: an unindented line that continues a quote's paragraph ends it here, and a lone tag below a
+    quote gives None; use a CommonMark parser if a piece needs either.
     """
     text, end = document.replace("\r\n", "\n"), 0
-    closing = None  # what closes the open fence, which stands in the innermost open item
+    closing = None  # what closes the open fence or HTML block, which stands in the innermost open item
     insets: list[int] = []  # the column of each open list item's text, outermost first
-    empty = para = False  # the innermost item has no text yet; the line above is an open paragraph
+    # The innermost item has no text yet; the line above is an open paragraph; it is a quote.
+    empty = para = quote = False
     for line in text.split("\n"):
         end += len(line) + 1
         # Strip spaces and tabs only: a no-break space is text. The added space gives an empty item (`-`) its column.
@@ -180,7 +193,7 @@ def draft_section(document: str) -> str | None:
         if blank:
             if empty:
                 insets.pop()
-            empty = para = False
+            empty = para = quote = False
             continue
         if line.rstrip(" \t\r") == "## Draft":  # a stray carriage return ends a line too; other spaces are text
             return text[end:]
@@ -189,14 +202,21 @@ def draft_section(document: str) -> str | None:
             continue
         while True:
             closing = _fence_closer(rest)
-            rule = closing or _RULE.fullmatch(rest)
+            html = next((closer for opener, closer in _HTML if opener.match(rest)), None)
+            if not html and not para and _TAG.fullmatch(rest):
+                if quote:
+                    return None  # text of the quote or a block: refuse the piece, as a wrong guess lets notes out
+                html = _HTML[-1][1]
+            rule = closing or html or _RULE.fullmatch(rest)
             marker = None if rule else _MARKER.match(rest)
             after = rest[marker.end():] if marker else ""
             if not marker or para and inside and (not after or int(marker.group(1) or 1) != 1):
                 break
             insets[depth:] = [len(flat) - len(after)]
-            rest, depth, para = after, depth + 1, False
-        empty = not rest
+            rest, depth, para, quote = after, depth + 1, False, False
+        if html and not html.fullmatch(rest):  # else it closes on its own line
+            closing = html
+        empty, quote = not rest, rest.lstrip().startswith(">") or quote and rest.startswith("    ")
         if empty or rule or _BLOCK.match(rest):
             para = False
         elif para:
