@@ -166,3 +166,22 @@ class DraftSection(unittest.TestCase):
             with self.subTest(above=above):
                 item = f"{above}\n{' ' * pad}```md\n{' ' * pad}example\n"
                 self.assertEqual(draft_section(item + "\n## Draft\n\nThe prose."), "\nThe prose.")
+
+    def test_a_numbered_item_below_a_continued_one_hides_only_its_example(self):
+        """sd:16810: an unindented line that continues an item read as the document's text, so `2.` opened no item."""
+        for above, pad in (("1. item\ncontinued\n2. ", 3), ("- item\ncontinued\n2. ", 3),
+                           ("- a\n  - b\ncontinued\n2. ", 3), ("1. item\n\n   text\ncontinued\n2. ", 3),
+                           ("1. item\n   ```\n   code\n   ```\n   text\ncontinued\n2. ", 3),
+                           ("- a\n  - b\n  2. ", 5), ("1. item\ncontinued\n   ", 3), ("<!-- note -->\n2. ", 3)):
+            example = f"{above}```md\n{' ' * pad}## Draft\n{' ' * pad}secret\n"
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(example + " " * pad + "```\n"), "the example is no draft")
+                for end in (" " * pad + "```\n", ""):  # an item's open fence ends with the item
+                    self.assertEqual(draft_section(example + end + "\n## Draft\n\nThe prose."), "\nThe prose.")
+        # The example's closing fence read as an opening one, so the document's next fence showed its notes.
+        self.assertIsNone(draft_section("1. item\ncontinued\n2. ```\n   x\n   ```\n```\n## Draft\nsecret\n```\n"))
+        # Here the unindented line continues no item, so `2.` is its text and the fence is the document's.
+        for above in ("1. item\n\ntext\n2. more", "1. # Title\ntext\n2. more", "1. ```\n   code\ntext\n2. more",
+                      "1. ***\ntext\n2. more", "1.\ntext\n2. more", "1.     code\ntext\n2. more"):
+            with self.subTest(above=above):
+                self.assertIsNone(draft_section(above + "\n   ```md\n## Draft\nsecret\n   ```\n"))

@@ -145,8 +145,8 @@ def _fence_closer(line: str):
 _MARKER = re.compile(r" {0,3}(?:[-*+]|([0-9]{1,9})[.)])(?: {1,4}(?! )| )")
 _RULE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *")
-#: A line that is no paragraph text: a heading or a quote.
-_BLOCK = re.compile(r" {0,3}(?:#{1,6} |>)")
+#: A line that is no paragraph text: a heading, a quote or a comment of one line.
+_BLOCK = re.compile(r" {0,3}(?:#{1,6} |>|<!--.*-->)")
 
 
 def draft_section(document: str) -> str | None:
@@ -155,40 +155,55 @@ def draft_section(document: str) -> str | None:
     Only a fence of the document hides that line: a list item, and a fence in it, ends at a line left of its text.
     So this tells a fence of the document from one in an item, on the marker (`- ```md`) or below it. A line that
     opens no item leaves a fence below it the document's: a Setext underline (`-` below text), an empty item or a
-    numbered one not at 1 below text, an empty item before a blank line.
+    numbered one not at 1 below text, an empty item before a blank line. A line of text left of an item continues
+    the item's open paragraph, so a numbered line below it does open an item (sd:16810).
     The gates and the publication read this one; `pages/lib/draft.py` in the writing pack holds the rule.
-    shortcut: an unindented line that continues an item's or a quote's paragraph ends it here, and an HTML block
-    is text; use a CommonMark parser if a piece needs either.
+    shortcut: an unindented line that continues a quote's paragraph ends it here, and an HTML block but a comment
+    of one line is text; use a CommonMark parser if a piece needs either.
     """
     text, end = document.replace("\r\n", "\n"), 0
-    closing = None  # what closes the document's open fence
-    inset = 0  # the column of the open list item's text
-    empty = para = False  # the item has no text yet; the line above is a paragraph of the document
+    closing = None  # what closes the open fence, which stands in the innermost open item
+    insets: list[int] = []  # the column of each open list item's text, outermost first
+    empty = para = False  # the innermost item has no text yet; the line above is an open paragraph
     for line in text.split("\n"):
         end += len(line) + 1
         # Strip spaces and tabs only: a no-break space is text. The added space gives an empty item (`-`) its column.
         flat = line.expandtabs(4).rstrip(" ") + " "
-        if closing is not None:
-            if closing.fullmatch(flat):
+        blank = flat == " "
+        depth = len(insets) if blank else sum(flat.startswith(" " * inset) for inset in insets)
+        inside = depth == len(insets)
+        rest = flat[insets[depth - 1]:] if depth else flat
+        if closing and inside:
+            if closing.fullmatch(rest):
                 closing = None
-        elif flat == " ":
-            inset, empty, para = 0 if empty else inset, False, False
-        elif inset and flat.startswith(" " * inset):
-            empty = False
-        elif line.rstrip(" \t\r") == "## Draft":  # a stray carriage return ends a line too; other spaces are text
+            continue
+        if blank:
+            if empty:
+                insets.pop()
+            empty = para = False
+            continue
+        if line.rstrip(" \t\r") == "## Draft":  # a stray carriage return ends a line too; other spaces are text
             return text[end:]
-        elif para and _UNDERLINE.fullmatch(flat):
-            inset, para = 0, False
+        if para and inside and _UNDERLINE.fullmatch(rest):
+            para = False
+            continue
+        while True:
+            closing = _fence_closer(rest)
+            rule = closing or _RULE.fullmatch(rest)
+            marker = None if rule else _MARKER.match(rest)
+            after = rest[marker.end():] if marker else ""
+            if not marker or para and inside and (not after or int(marker.group(1) or 1) != 1):
+                break
+            insets[depth:] = [len(flat) - len(after)]
+            rest, depth, para = after, depth + 1, False
+        empty = not rest
+        if empty or rule or _BLOCK.match(rest):
+            para = False
+        elif para:
+            continue  # the paragraph goes on, in its item though the line may stand left of it
         else:
-            closing = _fence_closer(flat)
-            rule = closing or _RULE.fullmatch(flat)
-            marker = None if rule else _MARKER.match(flat)
-            rest = flat[marker.end():] if marker else ""
-            if marker and not (para and (not rest or int(marker.group(1) or 1) != 1)):
-                inset, empty, para = marker.end(), not rest, False
-            else:
-                # Four spaces continue a paragraph, and are code below none.
-                inset, para = 0, not rule and not _BLOCK.match(flat) and (para or not flat.startswith("    "))
+            para = not rest.startswith("    ")  # four spaces are code
+        del insets[depth:]
     return None
 
 
