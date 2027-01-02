@@ -353,36 +353,38 @@ class ReviewSteps:
         return ["--base", _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head],
                                 env=self.env).strip()]
 
-    def verified_digest(self) -> str | None:
+    def verified_digest(self, last: Path | None = None) -> str | None:
         """The digest of the prior report this round's review verified, from its own report; None if none."""
         try:
-            answer = json.loads(self.out("review").read_text(encoding="utf-8"))
+            answer = json.loads((last or self.out("review")).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         digest = answer.get("verification_report_digest") if isinstance(answer, dict) else None
         return digest if isinstance(digest, str) else None
 
-    def verified_prior(self) -> dict | None:
+    def verified_prior(self, last: Path | None = None, kept: Path | None = None) -> dict | None:
         """The kept prior report, when this round's review verified that very one; else None."""
-        prior = self.kept_prior()
-        return prior if prior is not None and self.verified_digest() == hashlib.sha256(
+        prior = self.kept_prior(kept)
+        return prior if prior is not None and self.verified_digest(last) == hashlib.sha256(
             json.dumps(prior, sort_keys=True).encode()).hexdigest() else None
 
     def carried_from(self, row: dict) -> dict | None:
         """The blocker of the verified report that `sd-review` carried as `row`, by its id there (`prior_blocker`,
         `B1` the first); None for a fresh finding or an id that names none. A carried row's evidence is no match
-        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832)."""
+        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The last report and
+        its prior are the run's, or the ones of the run it resumed (`review_files`): a ruling round rules the
+        blockers of that report."""
         named = re.fullmatch(r"B([1-9][0-9]{0,5})", str(row.get("prior_blocker")))
-        prior = self.verified_prior() if named else None
+        prior = self.verified_prior(*self.review_files()) if named else None
         if named is None or prior is None or not isinstance(prior.get("findings"), list):
             return None
         blockers = [old for old in prior["findings"] if isinstance(old, dict) and old.get("disposition") == "blocking"]
         return blockers[int(named[1]) - 1] if int(named[1]) <= len(blockers) else None
 
-    def kept_prior(self) -> dict | None:
+    def kept_prior(self, kept: Path | None = None) -> dict | None:
         """The prior report `prior_review` kept for this round's verification; None when it does not read."""
         try:
-            answer = json.loads(self.out("prior").read_text(encoding="utf-8"))
+            answer = json.loads((kept or self.out("prior")).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return answer if isinstance(answer, dict) and isinstance((answer.get("subject") or {}).get("head"), str) else None
@@ -867,18 +869,33 @@ class ReviewSteps:
 
     def filed_as(self, row: dict, cited: int | None = None) -> int:
         """The item blocker `row` is filed as, in the caller's transaction: `cited`, else the open one a run of
-        this build filed the same record as (`place`; for a carried one, the blocker it was, `carried_from`), else
-        a new one (sd:16832). An item the build delivers is none: the blocker would close with it."""
+        this build filed the same finding as, else a new one (sd:16832). An item the build delivers is none: the
+        blocker would close with it.
+
+        A finding is its whole record (`place`) and the id it was carried by. A carried row is matched as the
+        blocker it was (`carried_from`), never as itself: a carry cuts its evidence, so two blockers that differ
+        past the cut are one record but for that id. Both are recorded with the item, the blocker it was for a
+        replay and the row for the next round, whose verified report holds it."""
+        def record(found: dict) -> str:
+            return json.dumps([self.place(found), found.get("prior_blocker")], default=str)
         key = f"{FILED}{self.row['build']}:"
-        places = {self.place(row), self.place(self.carried_from(row) or row)}
-        found = None if cited else next((item for item, body in self.db.execute(
-            "SELECT item.id, state.body FROM state JOIN item ON item.id = CAST(substr(state.key, ?) AS INTEGER) "
-            "WHERE state.kind = 'checkpoint' AND substr(state.key, 1, ?) = ? AND item.status != 'done' "
-            "ORDER BY state.id DESC", (len(key) + 1, len(key), key)).fetchall()
-            if item not in {self.lead, *self.others} and self.place(json.loads(body)) in places), None)
-        filed = cited or found or follow_up_item(self.db, self.row["repo"], self.row["branch"], row)
-        # A reused item's row too: the next round carries the blocker with this round's evidence.
-        record_state(self.db, "checkpoint", key=f"{key}{filed}", body=row)
+        known: list[tuple[int, str]] = []
+        for item, body in self.db.execute(
+                "SELECT item.id, state.body FROM state JOIN item ON item.id = CAST(substr(state.key, ?) AS INTEGER) "
+                "WHERE state.kind = 'checkpoint' AND substr(state.key, 1, ?) = ? AND item.status != 'done' "
+                "ORDER BY state.id DESC", (len(key) + 1, len(key), key)).fetchall():
+            try:
+                old = json.loads(body)
+            except (TypeError, ValueError, RecursionError):
+                continue  # no record of a finding: its repeat files an item of its own
+            if isinstance(old, dict) and item not in {self.lead, *self.others}:
+                known.append((item, record(old)))
+        was = self.carried_from(row) or row
+        filed = cited or next((item for item, found in known if found == record(was)), None) or follow_up_item(
+            self.db, self.row["repo"], self.row["branch"], row)
+        for new in {record(each): each for each in (was, row)}.values():
+            if (filed, record(new)) not in known:
+                record_state(self.db, "checkpoint", key=f"{key}{filed}", body=new)
         return filed
 
     def github(self) -> str:

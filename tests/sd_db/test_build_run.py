@@ -428,26 +428,27 @@ FAKE = textwrap.dedent('''
         # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
         recorded = mode == "blocking2_recorded" or older
         mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
-        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2", "carried3", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
+        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2", "carried3", "carried23", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
             # repeat2: the second alone, its original evidence cited, so a rebuttal holds it back nowhere;
             # moved2: the same file and words at another line, another defect
             # twin2: a third, the second's words and place with other evidence (night triage, sd:10286)
             # fresh2: the second's words and place with other evidence alone; twincut: twin2 whose two evidences
-            # share a first line and fill the cap; carried2, carried3: blocker 2 or 3 of the verified report as a
-            # verify pass carries it, the reader's `open` evidence after the stored one, cut to fit (sd:16832)
+            # differ in their last character, which a carry cuts; carried2, carried3, carried23: the blockers of
+            # the verified report a verify pass carries, by number, the reader's `open` evidence after each
+            # stored one, cut to fit (sd:16832)
             changed = {"moved2": {"line": 5}, "fresh2": {"evidence": "other evidence"}}.get(mode, {})
             rows = ([{**second, **changed}]
                     if mode in ("repeat2", "moved2", "fresh2") else [
-                        raw, *({**second, "evidence": "the repro\\n" + word * 247} for word in ("one ", "two "))]
+                        raw, *({**second, "evidence": "x" * 990 + word} for word in "AB")]
                     if mode == "twincut" else [raw, second, {**second, "evidence": "other evidence"}]
                     if mode == "twin2" else [raw, second])
             findings = review.dispose([review._finding(row) for row in rows], "high")
-            if mode in ("carried2", "carried3"):
+            if mode.startswith("carried"):
                 prior = review.prior_blockers(json.loads(Path(sys.argv[sys.argv.index("--verify-report") + 1]).read_text()))
                 answer = review.Outcome("fixture", review.FINDINGS, (), "", (), (), verdicts=tuple(
-                    {"id": f"B{at}", "verdict": "open" if mode == f"carried{at}" else "fixed",
+                    {"id": f"B{at}", "verdict": "open" if str(at) in mode[len("carried"):] else "fixed",
                      "evidence": "a reader's word on it"} for at in range(1, len(prior) + 1)))
                 findings = review.carried(prior, [answer], [])
             mode = "blocking"
@@ -9141,10 +9142,11 @@ class ItemCap(Case):
         self.assertNotIn(supervisor.filed_as(row), (first, second))
 
     def test_a_carried_blocker_goes_on_its_own_item_never_its_twins(self):
-        """Review of sd:16832: two blockers at one place, in the same words, whose evidence shares a first line. A
-        verify pass cuts the stored evidence, so the id it carried the blocker by names the filed one."""
+        """Review of sd:16832: two blockers at one place, in the same words, whose evidence differs at its end. A
+        verify pass cuts that end off both, so the id it carried each by names the filed one, and each item
+        gets the note of its own repeat."""
         third = {"blocker": 3, "ruling": "file", "reason": "another rare path"}
-        for review, expected in (("carried2", [2, 1]), ("carried3", [1, 2])):
+        for review, expected in (("carried2", [2, 1]), ("carried3", [1, 2]), ("carried23", [2, 2])):
             with self.subTest(review):
                 self.setUp()
                 rows = self.filed_then_capped(review, "twincut", [third])
@@ -9153,6 +9155,27 @@ class ItemCap(Case):
             self.setUp()
             rows = self.filed_then_capped("carried3", "twincut", [{**third, "ruling": "fix"}])
             self.assertEqual([len(notes) for _item, notes in rows], [1, 1])
+
+    def test_twins_a_carry_cut_alike_keep_their_items_round_after_round(self):
+        """Review of sd:16832: once carried, two such twins are one record but for their id, and the next round
+        carries that record again: each still goes on its own item, on a replay too."""
+        self.runs_before(2, 1)
+        supervisor = self.supervisor()
+        supervisor.out("prior").parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"path": "work.txt", "line": 2, "summary": "a blocker", "family": "correctness", "instances": [],
+                 "disposition": "blocking", "evidence": "x" * 990 + end} for end in "AB"]
+        items = [supervisor.filed_as(row) for row in rows]
+        self.assertEqual(len(set(items)), 2)
+        for round_ in (1, 2):
+            prior = {"subject": {"head": "a" * 40}, "findings": rows}
+            supervisor.out("prior").write_text(json.dumps(prior))
+            supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
+                json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
+            rows = [dict(row, prior_blocker=f"B{at}", evidence="x" * 900 + f"\nopen in round {round_}")
+                    for at, row in enumerate(rows, 1)]
+            for walk in ("the round", "its replay"):
+                with self.subTest(round=round_, walk=walk):
+                    self.assertEqual([supervisor.filed_as(row) for row in rows], items)
 
     def test_a_carried_id_reads_only_in_the_report_its_review_verified(self):
         """Review of sd:16832: an id past that report's blockers, no id, or another report names no blocker."""
@@ -9169,6 +9192,12 @@ class ItemCap(Case):
         supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
             json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
         self.assertEqual(supervisor.carried_from({"prior_blocker": "B1"}), prior["findings"][1])
+        resumed = "e" * 32  # a usage limit's resume is a new run, whose own names hold no report
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "start_step, step, model, created_at, updated_at) SELECT ?, build, run + 1, repo, branch, "
+                        "owner, work_path, retained_path, 'fixing', 'fixing', model, created_at, updated_at "
+                        "FROM runner_run WHERE id = ?", (resumed, self.bundle["id"]))
+        self.assertEqual(self.supervisor(resumed).carried_from({"prior_blocker": "B1"}), prior["findings"][1])
         for given in ("B2", "B0", "one", None, 1):
             with self.subTest(given):
                 self.assertIsNone(supervisor.carried_from({"prior_blocker": given}))
