@@ -428,16 +428,30 @@ FAKE = textwrap.dedent('''
         # blocking2_recorded: blocking2, recorded as the lead's blocking review prepare reads (sd:14779)
         recorded = mode == "blocking2_recorded" or older
         mode = "blocking2" if mode in ("blocking2_uncovered", "blocking2_recorded") or older else "repeat2" if short or uncovered or forked else mode
-        if mode in ("blocking2", "repeat2", "moved2", "twin2"):  # sd:10286: two blockers in the changed file, the second with a newline
+        if mode in ("blocking2", "repeat2", "moved2", "twin2", "fresh2", "carried2", "carried3", "carried23", "twincut"):  # sd:10286: two blockers in the changed file, the second with a newline
             second = {**raw, "line": 2, "instances": [], "summary": "a later\\nOption: blocker",
                       "evidence": "the original evidence"}
             # repeat2: the second alone, its original evidence cited, so a rebuttal holds it back nowhere;
             # moved2: the same file and words at another line, another defect
             # twin2: a third, the second's words and place with other evidence (night triage, sd:10286)
-            rows = ([{**second, **({"line": 5} if mode == "moved2" else {})}]
-                    if mode in ("repeat2", "moved2") else [raw, second, {**second, "evidence": "other evidence"}]
+            # fresh2: the second's words and place with other evidence alone; twincut: twin2 whose two evidences
+            # differ in their last character, which a carry cuts; carried2, carried3, carried23: the blockers of
+            # the verified report a verify pass carries, by number, the reader's `open` evidence after each
+            # stored one, cut to fit (sd:16832)
+            changed = {"moved2": {"line": 5}, "fresh2": {"evidence": "other evidence"}}.get(mode, {})
+            rows = ([{**second, **changed}]
+                    if mode in ("repeat2", "moved2", "fresh2") else [
+                        raw, *({**second, "evidence": "x" * 990 + word} for word in "AB")]
+                    if mode == "twincut" else [raw, second, {**second, "evidence": "other evidence"}]
                     if mode == "twin2" else [raw, second])
-            findings, mode = review.dispose([review._finding(row) for row in rows], "high"), "blocking"
+            findings = review.dispose([review._finding(row) for row in rows], "high")
+            if mode.startswith("carried"):
+                prior = review.prior_blockers(json.loads(Path(sys.argv[sys.argv.index("--verify-report") + 1]).read_text()))
+                answer = review.Outcome("fixture", review.FINDINGS, (), "", (), (), verdicts=tuple(
+                    {"id": f"B{at}", "verdict": "open" if str(at) in mode[len("carried"):] else "fixed",
+                     "evidence": "a reader's word on it"} for at in range(1, len(prior) + 1)))
+                findings = review.carried(prior, [answer], [])
+            mode = "blocking"
         if mode == "absolute":  # pack sd:9769: a blocker spelled as an absolute path inside the checkout
             findings = review.dispose([review._finding({**raw, "path": os.path.join(work, "work.txt")})], "high")
         verified = None  # the digest of the prior it verified, as `sd-review` stamps it (sd:9769)
@@ -9058,6 +9072,137 @@ class ItemCap(Case):
         self.assertEqual(ruling[ruling.index("--model") + 1], build_run.STRONGEST, "the ruling runs on fable")
         self.assertEqual(len(self.follow_ups()), 2, "the FILE ruling and the finding after the fix")
         self.assertEqual(self.questions(), [])
+
+    def filed_then_capped(self, review, last="blocking2", third=()):
+        """The ruling round files blocker 2 of `last` (and rules a `third`) and its own fix lapses that ruling; the
+        review past the cap answers `review`. The follow-ups filed, each with its comments."""
+        (self.plans / "trigger.txt").write_text("caller")
+        self.runs_before(2)
+        (self.plans / "rulings.txt").write_text(json.dumps([
+            {"blocker": 1, "ruling": "fix", "reason": "a normal path"},
+            {"blocker": 2, "ruling": "file", "reason": "a rare path"}, *third]))
+        self.plan(claude=["pass", "rule_here"], sd_review=[last, review])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.questions(), [])
+        return [(item, [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id", (item,))])
+            for (item,) in self.db.execute(
+                "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id").fetchall()]
+
+    def test_a_filed_blocker_the_capped_review_repeats_stays_one_item(self):
+        """sd:16832: the ruling round filed a blocker, its own fix lapsed the ruling, and the review past the cap
+        repeated it: the cap filed a second item. The repeat goes on the first, which the rebuttal names."""
+        for review in ("repeat2", "carried2"):
+            with self.subTest(review):
+                self.setUp()
+                rows = self.filed_then_capped(review)
+                self.assertEqual([len(notes) for _item, notes in rows], [2])
+                [(filed, notes)] = rows
+                self.assertIn("ruling round filed this review blocker", notes[0])
+                self.assertIn("it is past the item's 3 blocking review rounds", notes[1])
+                [finding] = [json.loads(body)["proposal"]["findings"][0] for (body,) in self.db.execute(
+                    "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%'")]
+                self.assertIs(finding["ruled"], True)
+                self.assertTrue(finding["reason"].startswith(f"filed as follow-up sd:{filed}: "), finding["reason"])
+
+    def test_another_finding_past_the_cap_files_its_own_item(self):
+        """sd:16832: the same words at another line, or at the same line with other evidence, are another finding."""
+        for review in ("moved2", "fresh2"):
+            with self.subTest(review):
+                self.setUp()
+                self.assertEqual([len(notes) for _item, notes in self.filed_then_capped(review)], [1, 1])
+
+    def test_a_replay_or_a_retry_files_a_finding_once_while_its_item_is_open(self):
+        """sd:16832: a supervisor with no marks walks the step again, then the Retry's run finds the blocker again:
+        one item. One that is done, or that this build delivers, tracks nothing: the finding files anew."""
+        self.runs_before(2, 1)
+        row = {"path": "work.txt", "line": 1, "summary": "a blocker", "family": "correctness",
+               "instances": ["work.txt:1"], "evidence": "a repro"}
+
+        def file():
+            self.supervisor().file_follow_up(row, "a" * 40, past_cap=True)
+            return [item for (item,) in self.db.execute(
+                "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id")]
+
+        def comments(item):
+            return self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'", (item,)).fetchone()[0]
+
+        [first] = file()
+        self.assertEqual((file(), comments(first)), ([first], 1), "the replay")
+        build.end(self.db, self.bundle["id"], "blocked", "a fault")
+        self.release()
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.assertEqual((file(), comments(first)), ([first], 2), "the Retry's run")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))
+        [_, second] = file()
+        supervisor = self.supervisor()
+        supervisor.others = [second]
+        self.assertNotIn(supervisor.filed_as(row), (first, second))
+
+    def test_a_carried_blocker_goes_on_its_own_item_never_its_twins(self):
+        """Review of sd:16832: two blockers at one place, in the same words, whose evidence differs at its end. A
+        verify pass cuts that end off both, so the id it carried each by names the filed one, and each item
+        gets the note of its own repeat."""
+        third = {"blocker": 3, "ruling": "file", "reason": "another rare path"}
+        for review, expected in (("carried2", [2, 1]), ("carried3", [1, 2]), ("carried23", [2, 2])):
+            with self.subTest(review):
+                self.setUp()
+                rows = self.filed_then_capped(review, "twincut", [third])
+                self.assertEqual([len(notes) for _item, notes in rows], expected)
+        with self.subTest("the twin no one filed"):
+            self.setUp()
+            rows = self.filed_then_capped("carried3", "twincut", [{**third, "ruling": "fix"}])
+            self.assertEqual([len(notes) for _item, notes in rows], [1, 1])
+
+    def test_twins_a_carry_cut_alike_keep_their_items_round_after_round(self):
+        """Review of sd:16832: once carried, two such twins are one record but for their id, and the next round
+        carries that record again: each still goes on its own item, on a replay too."""
+        self.runs_before(2, 1)
+        supervisor = self.supervisor()
+        supervisor.out("prior").parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"path": "work.txt", "line": 2, "summary": "a blocker", "family": "correctness", "instances": [],
+                 "disposition": "blocking", "evidence": "x" * 990 + end} for end in "AB"]
+        items = [supervisor.filed_as(row) for row in rows]
+        self.assertEqual(len(set(items)), 2)
+        for round_ in (1, 2):
+            prior = {"subject": {"head": "a" * 40}, "findings": rows}
+            supervisor.out("prior").write_text(json.dumps(prior))
+            supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
+                json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
+            rows = [dict(row, prior_blocker=f"B{at}", evidence="x" * 900 + f"\nopen in round {round_}")
+                    for at, row in enumerate(rows, 1)]
+            for walk in ("the round", "its replay"):
+                with self.subTest(round=round_, walk=walk):
+                    self.assertEqual([supervisor.filed_as(row) for row in rows], items)
+
+    def test_a_carried_id_reads_only_in_the_report_its_review_verified(self):
+        """Review of sd:16832: an id past that report's blockers, no id, or another report names no blocker."""
+        self.runs_before(2, 1)
+        supervisor = self.supervisor()
+        prior = {"subject": {"head": "a" * 40}, "findings": [
+            {"disposition": "advisory"}, {"disposition": "blocking", "summary": "one"}]}
+
+        def write(**changes):
+            supervisor.out("prior").write_text(json.dumps({**prior, **changes}))
+
+        supervisor.out("prior").parent.mkdir(parents=True, exist_ok=True)
+        write()
+        supervisor.out("review").write_text(json.dumps({"verification_report_digest": hashlib.sha256(
+            json.dumps(prior, sort_keys=True).encode()).hexdigest()}))
+        self.assertEqual(supervisor.carried_from({"prior_blocker": "B1"}), prior["findings"][1])
+        resumed = "e" * 32  # a usage limit's resume is a new run, whose own names hold no report
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                        "start_step, step, model, created_at, updated_at) SELECT ?, build, run + 1, repo, branch, "
+                        "owner, work_path, retained_path, 'fixing', 'fixing', model, created_at, updated_at "
+                        "FROM runner_run WHERE id = ?", (resumed, self.bundle["id"]))
+        self.assertEqual(self.supervisor(resumed).carried_from({"prior_blocker": "B1"}), prior["findings"][1])
+        for given in ("B2", "B0", "one", None, 1):
+            with self.subTest(given):
+                self.assertIsNone(supervisor.carried_from({"prior_blocker": given}))
+        write(scope="branch")
+        self.assertIsNone(supervisor.carried_from({"prior_blocker": "B1"}), "another report")
 
     def release(self):
         """The block holds the run until a reap reads its supervisor gone: release it as that reap does."""
