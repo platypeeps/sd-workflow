@@ -45,6 +45,7 @@ from sd_db import (
     build_run_build,
     build_run_dispatch,
     build_run_heart,
+    build_run_judge,
     build_run_lane,
     build_run_review,
     database,
@@ -1310,6 +1311,18 @@ class Supervise(Case):
         self.supervisor().run()
         self.assertEqual(len(self.calls("claude")), 2, "a build and a fix")
         return self.calls()
+
+    def test_a_builder_and_its_fix_start_with_no_connected_service(self):
+        """sd:16871: a builder loaded the operator's Slack, mail and Jira servers, which the shell sandbox does not cover."""
+        self.built_and_fixed()
+        built, fix = [call["argv"] for call in self.calls("claude")]
+        self.assertNotIn("--resume", built)
+        self.assertIn("--resume", fix)
+        for argv in (built, fix):
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {}})
+            self.assertTrue(argv[argv.index("--mcp-config") + 2].startswith("--"), "the flag takes each value up to the next flag")
+        self.assertIn("no connected services", built[built.index("-p") + 1])
 
     def test_a_builder_gets_no_sandbox_settings_while_the_setting_is_off(self):
         """sd:15156: unset and `off` start the builder as before."""
@@ -9657,6 +9670,78 @@ class ItemCap(Case):
         ended = self.supervisor().run()
         self.assertNotIn("did not read", self.latest()["detail"] or "")
         self.assertEqual(ended.get("step"), "enqueued", ended)
+
+    def test_a_retry_past_the_cap_files_a_carried_blocker_on_the_item_it_has(self):
+        """sd:16865: the capped run carried a blocker its ruling round had filed. The Retry starts at `claimed`, so
+        it reads none of that run's reports, which the archive may have moved too: the lead's FILE made a second
+        item. A twin a carry cut alike still goes on its own."""
+        third = {"blocker": 3, "ruling": "file", "reason": "another rare path"}
+        for last, review, rulings, archived, expected in (
+                ("blocking2", "carried2", [], False, [2]), ("blocking2", "carried2", [], True, [2]),
+                ("twincut", "carried3", [third], False, [1, 2]),
+                ("twincut", "carried3", [{**third, "ruling": "fix"}], False, [1, 1])):
+            with self.subTest(last=last, rulings=rulings, archived=archived):
+                self.setUp()
+                self.runs_before(2)
+                (self.plans / "rulings.txt").write_text(json.dumps([
+                    {"blocker": 1, "ruling": "fix", "reason": "a normal path"},
+                    {"blocker": 2, "ruling": "file", "reason": "a rare path"}, *rulings]))
+                self.plan(claude=["pass", "rule_here"], sd_review=[last, review])
+                capped = self.supervisor()
+                self.assertEqual(capped.run()["outcome"], "blocked")
+                self.release()
+                if archived:
+                    bulk = self.root / "archive"
+                    moved = build_run.archive(self.db, capped.logs.parents[1], bulk, settle=-1)
+                    self.assertLessEqual({capped.round_file.name, capped.out("review").name, capped.out("prior").name},
+                                         {Path(path).name for path in moved})
+                    config = self.root / "config" / "sd-ai-command-pack"
+                    config.mkdir(parents=True)
+                    (config / "config.json").write_text(
+                        json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+                    self.env["XDG_CONFIG_HOME"] = str(config.parent)
+                    self.write_pr()
+                [question] = self.questions()
+                add_note(self.db, self.items[0], "decision",
+                         f"Ruling on note #{question['id']}: 1: file - a rare path")
+                build.retry(self.db, self.bundle["build"], who="operator")
+                self.claim_again()
+                self.assertEqual(self.latest()["start_step"], "claimed")
+                (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "file"}]))
+                self.plan(claude=["rule_apart"], sd_review=["clean"])
+                self.assertEqual(self.supervisor().run().get("step"), "enqueued", self.latest()["detail"])
+                self.assertEqual([self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'",
+                                                  (item,)).fetchone()[0] for (item,) in self.db.execute(
+                    "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id").fetchall()],
+                                 expected)
+
+    def test_a_retry_past_the_cap_knows_a_blocker_carried_more_than_once(self):
+        """sd:16867 with sd:16865: the row the round file keeps for a Retry is itself a carried one here, so it
+        holds the identity of the first finding, which the item was filed as."""
+        self.runs_before()
+        (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "file", "reason": "a rare path"}]))
+        self.plan(claude=["pass", "fix1", "fix2", "rule_here"], sd_review=["blocking2", "carried2", "carried1", "carried1"])
+        capped = self.supervisor()
+        self.assertEqual(capped.run()["outcome"], "blocked")
+        [row] = json.loads(capped.round_file.read_text())
+        self.assertEqual(row[build_run_judge.CARRIED_ROW]["prior_blocker"], "B1")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: 1: file - a rare path")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued", self.latest()["detail"])
+        self.assertEqual([self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'comment'", (item,)).fetchone()[0]
+                          for (item,) in self.db.execute(
+                              "SELECT id FROM item WHERE title LIKE 'Review follow-up from build %'").fetchall()], [2])
+
+    def test_the_row_a_blocker_was_carried_from_adds_no_word_to_its_finding(self):
+        """sd:16865: its longer evidence can name a file the cut row does not, and so lapse a ruling."""
+        row = {"path": "a.py", "summary": "a blocker", "evidence": "cut"}
+        was = {"path": "a.py", "summary": "a blocker", "evidence": "cut before other.py"}
+        self.assertEqual(build_run_judge.finding_words({**row, build_run_judge.CARRIED_ROW: was}),
+                         build_run_judge.finding_words(row))
 
     def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
         """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the

@@ -673,6 +673,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         small = model is None and build.mechanical(self.db, [self.lead, *self.others])
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
+                # No connected service: the shell sandbox does not cover a Slack, mail or Jira tool (sd:16871).
+                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                 "--model", model or self.row["model"] or build.OPUS,
                 "--effort", MECHANICAL_EFFORT if small else EFFORT]
         if session:

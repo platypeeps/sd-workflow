@@ -37,6 +37,7 @@ Bare command names resolve only when the selected installation directory is on `
 ## The lane and gates
 
 - A builder works in its own worktree and reports its commits.
+- An unattended builder, and each of its fix rounds, starts without the operator's connected services: no Slack, mail, Jira or other MCP server (sd:16871). An item that needs one gets a question and is skipped.
 - An item that names a `docs/work/<date>-<slug>/` design in its title or body adds a new mechanism, with no mark to set (sd:15879): it builds alone, and its build reaches no review until it carries a failure table.
   `sd-ship lane enqueue` refuses it the same way, for a lead's own branch and for `--build`: nothing is queued or pushed until the body or each design.md it names holds the table (sd:15858).
 - Before the first build of a design its repository already holds, a fresh read-only agent reads it once (sd:16453). Its reading is a note on the build's lead item. Each question that would change the build is a question note there, all in one round, and the items go back to ready until you answer. An open question holds each fresh build of an item that names the design, and its answer reaches each such builder (sd:16479). A check with no answer says so in its note, and the build goes on. An item with no design, a later build of the same design and a branch that already holds work run no check.
@@ -299,7 +300,8 @@ Gates and reviews:
   blocker gets one fix, fail-first; every other blocker is filed as a follow-up item.
   Past round 3 a build files each blocker whose review trigger names no data-loss, secret-leak or
   trust-boundary path, and enqueues; any other, or one with no trigger, asks the lead to rule it.
-  A build files one finding once: its repeat, with the evidence a review first gave, goes on the item while that is open, however many rounds carried it (sd:16832, sd:16867).
+  A build files one finding once: its repeat, with the evidence a review first gave, goes on the item while that is open,
+  however many rounds carried it (sd:16832, sd:16867), in the Retry after the cap question too (sd:16865).
 - A cleared review's gate that failed only in unittest tests reruns those tests once, alone.
   A pass notes a flake on the item and on its suite's `flake:` item, and prepare goes on; the merge still runs its own gate.
   It runs once per head, never for a test that failed a rerun in the last 7 days.

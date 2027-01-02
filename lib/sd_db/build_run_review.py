@@ -42,6 +42,7 @@ from .build_run_dispatch import _checks_environ
 from .build_run_judge import (
     CALL_DEPTH,
     CALL_HITS,
+    CARRIED_ROW,
     NAMED_DUNDERS,
     Unread,
     _grep,
@@ -377,9 +378,11 @@ class ReviewSteps:
     def carried_from(self, row: dict) -> dict | None:
         """The blocker of the verified report that `sd-review` carried as `row`, by its id there (`prior_blocker`,
         `B1` the first); None for a fresh finding or an id that names none. A carried row's evidence is no match
-        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The last report and
-        its prior are the run's, or the ones of the run it resumed (`review_files`): a ruling round rules the
-        blockers of that report. Its `original` is the identity that report keeps for it (`originals`, sd:16867)."""
+        for the recorded one: the readers' follows it, and both are cut to fit (sd:16832). The reports are the run's,
+        or those of the run it resumed (`review_files`); a Retry past the cap resumes none, so its row holds the blocker
+        `blocked_round` kept (sd:16865). Its `original` is the identity that report keeps for it (sd:16867)."""
+        if isinstance(was := row.get(CARRIED_ROW), dict):
+            return was
         named = re.fullmatch(r"B([1-9][0-9]{0,5})", str(row.get("prior_blocker")))
         prior = (self.verified_prior(*self.review_files()) if named else None) or {}
         blockers, kept, at = open_blockers(prior), prior.get("originals"), int(named[1]) - 1 if named else 0
@@ -894,10 +897,8 @@ class ReviewSteps:
     def filed_as(self, row: dict, cited: int | None = None) -> int:
         """The item blocker `row` is filed as, in the caller's transaction: `cited`, else the open one a run of
         this build filed the same finding as, else a new one (sd:16832). An item the build delivers is none: the
-        blocker would close with it.
-
-        The same finding is the same `finding_id`: a carried row is the blocker a review first found, however many
-        rounds carried it, and a full review's repeat of that one is it too (sd:16867)."""
+        blocker would close with it. The same finding is the same `finding_id`: a carried row is the blocker a review
+        first found, however many rounds carried it, and a full review's repeat of that one is it too (sd:16867)."""
         key = f"{FILED}{self.row['build']}:"
         known: list[tuple[int, str]] = []
         for item, body in self.db.execute(
